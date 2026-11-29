@@ -7,12 +7,23 @@
   "ownershipRule": "This file owns per-element audio modulation only. Scene flow, scene timing and transitions live in Scenes-opt.json.",
   "rules": {
     "uniquePath": "One modulator per exact lv1/lv2/lv3 path. Different paths on the same element are allowed.",
-    "audioCeiling": "The value set in the panel is the CEILING: audio drives the parameter from 0 to that value, never beyond.",
+    "audioCeiling": "The value set in the panel is the CEILING: audio drives the parameter from 0 to that value, never beyond. On the modulation the ceiling is `ceiling` in the target unit and is clamped to the parameter own max: grid range in cells for offsetX/Y, 180 degrees for rotation, 1 for scale and opacity, 0.5 for corner radius, or the numeric Dancing span. Absent = the parameter max.",
     "audioEasing": "Every modulated parameter owns its easing (attack, release, curve), set in the panel that owns the parameter.",
     "noiseScope": "Noise is a shape-level field that randomizes the cells. It is not a texture over the shape and does not modify the drawing.",
     "noiseLoop": "Proportional loop on stretch, seamless, responsive to the current columns/rows. One noise per shape.",
     "cellPicker": "A cell target is picked on the canvas, never from a list.",
-    "effectLevel": "A lv3 entry of kind 'effect' is the effect itself. Its parameters are not a fourth picker level: they open in the effect panel (Noise), where each one declares its own modulation slot."
+    "effectLevel": "A lv3 entry of kind 'effect' is the effect itself. Its parameters are not a fourth picker level: they open in the effect panel, where each one declares its own modulation slot.",
+    "dancingModulation": "Dancing exposes numeric modulation slots for radius (0.5..3 cells), grain (0..1), speed (0.3..1.6) and response (0..1). Scope stays manual because it is categorical. Deltas compose over the base Dancing values and clamp in the same units.",
+    "advancedParams": "A moving parameter owns advanced settings with no audio inside: its value as a percentage (first element, live with the sound), the range of the movement in cells before stop or loop, group or whole-shape scope, direction on its own axis, and stop | loop | pingpong at the edge. Timing comes from the audio; there is no duration. The Range panel has a Preview control that auditions the selected range on the shape; it does not create audio or change the saved range.",
+    "edgeLoop": "At the edge the cell either stops or loops: leaving one side brings it back on the opposite side, same row (offsetX) or same column (offsetY), cycling while the preset keeps triggering. No cell is duplicated: the loop is a position rule, not a copy.",
+    "inspectorUnit": "A parameter visible in the inspector is shown as a percentage of its usable range, never as a snap per cell: a 32x32 grid would need 32 stops on a slider. offsetX/offsetY = % of one cell pitch, scale = % of the cell pitch, rotation = degrees. The readout is the parameter value (the ceiling the audio drives).",
+    "paramHistory": "Each parameter keeps its own history (last 8 values, with the label of the edit) and a Reset to the value it had before the first edit. This history is separate from the editor undo: undoing a parameter must not undo the selection.",
+    "inkOverlap": "Offset movement is committed to the grid data. Sources are cleared first, then destinations are stamped; static ink at a destination is preserved by a non-destructive union. The SDF and goop are recomputed on the destination grid, so connected cells keep their joints.",
+    "rangeTool": "The range uses the real unit of the parameter, never a bare percentage. offsetX/offsetY: number of cells from the current position to the edge, derived from the grid (columns - 1 - col to the right, col to the left); stop ends there, loop wraps. scale: % of the cell pitch. opacity: %. rotation: degrees. The audio sweeps the range; the value is the current position inside it.",
+    "panelContext": "The advanced panel has two openings with the same settings but not the same head: opened from the property row it shows no knob (the knob is right there, repeating it is noise); opened beside the reactivity panel it shows the knob and the value, because the property row is not visible there. One value either way.",
+    "inkScale": "scale, rotation and opacity transform the ink of the picked group inside its cells. scale is a shrink fraction (uniform 1 - delta, 1 = untouched) and the pass keeps the source cell only (floor(src) === floor(home)), so shrinking never samples the neighbours. rotation is degrees in the panel, radians in the shader, clockwise. opacity fades the ink out (uniform 1 - delta). Growing a cell beyond its own square is a separate decision (spill), not the default.",
+    "inkRadius": "cornerRadius modulates the convex corners of the picked cell only: sdfCore takes the radius as an argument, the base pass uses the global corner radius and the moved pass the cell's own (base - delta). The base is already the ceiling (0.5 = quarter circle), so the modulation squares the corners; fused corners are inner fillets (innerRadius) and do not change. A cell with no free corner shows no difference, by construction.",
+    "movement": "Movement is stepped in grid data, not a visual sweep: every onset translates the picked group or whole filled shape by one cell and it stays there. stop ends at the range; loop ignores the range and wraps on the grid (pacman); pingpong bounces inside the range. The range is frozen for the current selection, and the step sign follows direction: left/up are negative, right/down positive. The trigger is the engine onset count of the modulation source own band (kick 0, snare 1, hihat 2, low-freq 3; other sources fall back to kick), one step per onset. The destination grid is authoritative for SDF, goop, selection, and pointer hit testing."
   },
   "lv1": [
     {
@@ -25,16 +36,76 @@
           "label": "Parameters",
           "desc": "Numeric properties of the shape.",
           "lv3": [
-            { "id": "offsetX", "label": "Offset X", "group": "Transform", "kind": "number", "desc": "Horizontal position of the shape in the scene." },
-            { "id": "offsetY", "label": "Offset Y", "group": "Transform", "kind": "number", "desc": "Vertical position of the shape in the scene." },
-            { "id": "scale", "label": "Scale", "group": "Transform", "kind": "number", "desc": "Uniform scale of the shape." },
-            { "id": "rotation", "label": "Rotation", "group": "Transform", "kind": "number", "desc": "Rotation of the shape around its centre." },
-            { "id": "opacity", "label": "Opacity", "group": "Transform", "kind": "number", "desc": "Opacity of the whole shape." },
-            { "id": "cellScale", "label": "Cell scale", "group": "Appearance", "kind": "number", "desc": "Scale of every cell of the shape, around its own centre." },
-            { "id": "cornerRadius", "label": "Corner radius", "group": "Appearance", "kind": "number", "desc": "Corner radius of the cells. Keeps the merge between neighbours." },
-            { "id": "padding", "label": "Cell padding", "group": "Appearance", "kind": "number", "desc": "Space around each cell inside the shape." },
-            { "id": "cellGap", "label": "Cell gap", "group": "Cells", "kind": "number", "desc": "Gap between adjacent cells." },
-            { "id": "cellDensity", "label": "Cell density", "group": "Cells", "kind": "number", "desc": "How many cells of the shape stay filled." }
+            {
+              "id": "offsetX",
+              "label": "Offset X",
+              "group": "Transform",
+              "kind": "number",
+              "desc": "Horizontal position of the shape in the scene."
+            },
+            {
+              "id": "offsetY",
+              "label": "Offset Y",
+              "group": "Transform",
+              "kind": "number",
+              "desc": "Vertical position of the shape in the scene."
+            },
+            {
+              "id": "scale",
+              "label": "Scale",
+              "group": "Transform",
+              "kind": "number",
+              "desc": "Uniform scale of the shape."
+            },
+            {
+              "id": "rotation",
+              "label": "Rotation",
+              "group": "Transform",
+              "kind": "number",
+              "desc": "Rotation of the shape around its centre."
+            },
+            {
+              "id": "opacity",
+              "label": "Opacity",
+              "group": "Transform",
+              "kind": "number",
+              "desc": "Opacity of the whole shape."
+            },
+            {
+              "id": "cellScale",
+              "label": "Cell scale",
+              "group": "Appearance",
+              "kind": "number",
+              "desc": "Scale of every cell of the shape, around its own centre."
+            },
+            {
+              "id": "cornerRadius",
+              "label": "Corner radius",
+              "group": "Appearance",
+              "kind": "number",
+              "desc": "Corner radius of the cells. Keeps the merge between neighbours."
+            },
+            {
+              "id": "padding",
+              "label": "Cell padding",
+              "group": "Appearance",
+              "kind": "number",
+              "desc": "Space around each cell inside the shape."
+            },
+            {
+              "id": "cellGap",
+              "label": "Cell gap",
+              "group": "Cells",
+              "kind": "number",
+              "desc": "Gap between adjacent cells."
+            },
+            {
+              "id": "cellDensity",
+              "label": "Cell density",
+              "group": "Cells",
+              "kind": "number",
+              "desc": "How many cells of the shape stay filled."
+            }
           ]
         },
         {
@@ -52,34 +123,191 @@
               "scope": "all-cells",
               "model": {
                 "type": "summed-directional-impulses",
-                "presets": ["Blobs", "Stripes", "Grain", "Duotone", "Composite"],
-                "outputs": ["cellScale", "cellOffset", "cellOpacity", "cellSpeed"]
+                "presets": [
+                  "Blobs",
+                  "Stripes",
+                  "Grain",
+                  "Duotone",
+                  "Composite"
+                ],
+                "outputs": [
+                  "cellScale",
+                  "cellOffset",
+                  "cellOpacity",
+                  "cellSpeed"
+                ]
               },
               "params": [
-                { "id": "preset", "label": "Preset", "group": "Field", "kind": "enum", "modulatable": false, "desc": "Starting recipe of the field: Blobs, Stripes, Grain, Duotone, Composite." },
-                { "id": "scale", "label": "Scale", "group": "Field", "kind": "number", "modulatable": true, "desc": "Size of the field features relative to the shape." },
-                { "id": "detail", "label": "Detail", "group": "Field", "kind": "number", "modulatable": true, "desc": "Number of impulses summed: 1 = smooth blobs, 8 = dense texture." },
-                { "id": "roughness", "label": "Roughness", "group": "Field", "kind": "number", "modulatable": true, "desc": "Threshold that cuts the field: low = soft blobs, high = hard grain." },
-                { "id": "distortion", "label": "Distortion", "group": "Field", "kind": "number", "modulatable": true, "desc": "Jitter of the direction vector: warps and smears the features." },
-                { "id": "direction", "label": "Direction", "group": "Advanced", "kind": "number", "modulatable": true, "desc": "Direction of the impulses, in degrees." },
-                { "id": "aniso", "label": "Aniso", "group": "Advanced", "kind": "number", "modulatable": true, "desc": "Anisotropy: 0 = round features, 1-2 = stretched along the direction." },
-                { "id": "bandwidth", "label": "Bandwidth", "group": "Advanced", "kind": "number", "modulatable": true, "desc": "Width of each impulse (0.5, 1, 2, 4)." },
-                { "id": "impulses", "label": "Impulses", "group": "Advanced", "kind": "number", "modulatable": true, "desc": "How many impulses are summed (1, 2, 4, 8)." },
-                { "id": "thresholdLow", "label": "Less than", "group": "Threshold", "kind": "number", "modulatable": true, "desc": "Lower cut: values below stay untouched." },
-                { "id": "thresholdHigh", "label": "More than", "group": "Threshold", "kind": "number", "modulatable": true, "desc": "Upper cut: values above clamp to the maximum variation." },
-                { "id": "outCellScale", "label": "Cell scale", "group": "Output", "kind": "number", "modulatable": true, "desc": "How much of the field value becomes cell scale variation." },
-                { "id": "outCellOffset", "label": "Cell offset", "group": "Output", "kind": "number", "modulatable": true, "desc": "How much of the field value becomes cell offset variation." },
-                { "id": "outCellOpacity", "label": "Cell opacity", "group": "Output", "kind": "number", "modulatable": true, "desc": "How much of the field value becomes cell opacity variation." },
-                { "id": "outCellSpeed", "label": "Cell speed", "group": "Output", "kind": "number", "modulatable": true, "desc": "How much of the field value becomes cell animation speed variation." },
-                { "id": "speed", "label": "Speed", "group": "Animation", "kind": "number", "modulatable": true, "desc": "Speed of the field evolution over time." },
-                { "id": "seed", "label": "Seed", "group": "Animation", "kind": "number", "modulatable": false, "desc": "Deterministic seed of the field." },
-                { "id": "loopProportional", "label": "Loop proportional", "group": "Animation", "kind": "boolean", "modulatable": false, "desc": "Keeps the loop proportional when the shape is stretched." },
-                { "id": "seamless", "label": "Seamless loop", "group": "Animation", "kind": "boolean", "modulatable": false, "desc": "Tiles the field with no visible seam." },
-                { "id": "gridResponsive", "label": "Responsive to grid", "group": "Animation", "kind": "boolean", "modulatable": false, "desc": "Re-tiles the field to the current columns/rows." }
+                {
+                  "id": "preset",
+                  "label": "Preset",
+                  "group": "Field",
+                  "kind": "enum",
+                  "modulatable": false,
+                  "desc": "Starting recipe of the field: Blobs, Stripes, Grain, Duotone, Composite."
+                },
+                {
+                  "id": "scale",
+                  "label": "Scale",
+                  "group": "Field",
+                  "kind": "number",
+                  "modulatable": true,
+                  "desc": "Size of the field features relative to the shape."
+                },
+                {
+                  "id": "detail",
+                  "label": "Detail",
+                  "group": "Field",
+                  "kind": "number",
+                  "modulatable": true,
+                  "desc": "Number of impulses summed: 1 = smooth blobs, 8 = dense texture."
+                },
+                {
+                  "id": "roughness",
+                  "label": "Roughness",
+                  "group": "Field",
+                  "kind": "number",
+                  "modulatable": true,
+                  "desc": "Threshold that cuts the field: low = soft blobs, high = hard grain."
+                },
+                {
+                  "id": "distortion",
+                  "label": "Distortion",
+                  "group": "Field",
+                  "kind": "number",
+                  "modulatable": true,
+                  "desc": "Jitter of the direction vector: warps and smears the features."
+                },
+                {
+                  "id": "direction",
+                  "label": "Direction",
+                  "group": "Advanced",
+                  "kind": "number",
+                  "modulatable": true,
+                  "desc": "Direction of the impulses, in degrees."
+                },
+                {
+                  "id": "aniso",
+                  "label": "Aniso",
+                  "group": "Advanced",
+                  "kind": "number",
+                  "modulatable": true,
+                  "desc": "Anisotropy: 0 = round features, 1-2 = stretched along the direction."
+                },
+                {
+                  "id": "bandwidth",
+                  "label": "Bandwidth",
+                  "group": "Advanced",
+                  "kind": "number",
+                  "modulatable": true,
+                  "desc": "Width of each impulse (0.5, 1, 2, 4)."
+                },
+                {
+                  "id": "impulses",
+                  "label": "Impulses",
+                  "group": "Advanced",
+                  "kind": "number",
+                  "modulatable": true,
+                  "desc": "How many impulses are summed (1, 2, 4, 8)."
+                },
+                {
+                  "id": "thresholdLow",
+                  "label": "Less than",
+                  "group": "Threshold",
+                  "kind": "number",
+                  "modulatable": true,
+                  "desc": "Lower cut: values below stay untouched."
+                },
+                {
+                  "id": "thresholdHigh",
+                  "label": "More than",
+                  "group": "Threshold",
+                  "kind": "number",
+                  "modulatable": true,
+                  "desc": "Upper cut: values above clamp to the maximum variation."
+                },
+                {
+                  "id": "outCellScale",
+                  "label": "Cell scale",
+                  "group": "Output",
+                  "kind": "number",
+                  "modulatable": true,
+                  "desc": "How much of the field value becomes cell scale variation."
+                },
+                {
+                  "id": "outCellOffset",
+                  "label": "Cell offset",
+                  "group": "Output",
+                  "kind": "number",
+                  "modulatable": true,
+                  "desc": "How much of the field value becomes cell offset variation."
+                },
+                {
+                  "id": "outCellOpacity",
+                  "label": "Cell opacity",
+                  "group": "Output",
+                  "kind": "number",
+                  "modulatable": true,
+                  "desc": "How much of the field value becomes cell opacity variation."
+                },
+                {
+                  "id": "outCellSpeed",
+                  "label": "Cell speed",
+                  "group": "Output",
+                  "kind": "number",
+                  "modulatable": true,
+                  "desc": "How much of the field value becomes cell animation speed variation."
+                },
+                {
+                  "id": "speed",
+                  "label": "Speed",
+                  "group": "Animation",
+                  "kind": "number",
+                  "modulatable": true,
+                  "desc": "Speed of the field evolution over time."
+                },
+                {
+                  "id": "seed",
+                  "label": "Seed",
+                  "group": "Animation",
+                  "kind": "number",
+                  "modulatable": false,
+                  "desc": "Deterministic seed of the field."
+                },
+                {
+                  "id": "loopProportional",
+                  "label": "Loop proportional",
+                  "group": "Animation",
+                  "kind": "boolean",
+                  "modulatable": false,
+                  "desc": "Keeps the loop proportional when the shape is stretched."
+                },
+                {
+                  "id": "seamless",
+                  "label": "Seamless loop",
+                  "group": "Animation",
+                  "kind": "boolean",
+                  "modulatable": false,
+                  "desc": "Tiles the field with no visible seam."
+                },
+                {
+                  "id": "gridResponsive",
+                  "label": "Responsive to grid",
+                  "group": "Animation",
+                  "kind": "boolean",
+                  "modulatable": false,
+                  "desc": "Re-tiles the field to the current columns/rows."
+                }
               ],
               "audioModulation": {
                 "slot": "Every param with modulatable: true takes one slot: source, amount (ceiling = the panel value), easing (attack, release, curve).",
-                "sourceTypes": ["dB", "Stems", "MIDI", "BPM", "Snap & Hold"]
+                "sourceTypes": [
+                  "dB",
+                  "Stems",
+                  "MIDI",
+                  "BPM",
+                  "Snap & Hold"
+                ]
               }
             }
           ]
@@ -96,11 +324,41 @@
           "label": "Parameters",
           "desc": "Numeric properties of the group.",
           "lv3": [
-            { "id": "offsetX", "label": "Offset X", "group": "Transform", "kind": "number", "desc": "Horizontal position of the group." },
-            { "id": "offsetY", "label": "Offset Y", "group": "Transform", "kind": "number", "desc": "Vertical position of the group." },
-            { "id": "scale", "label": "Scale", "group": "Transform", "kind": "number", "desc": "Scale of the group." },
-            { "id": "rotation", "label": "Rotation", "group": "Transform", "kind": "number", "desc": "Rotation of the group." },
-            { "id": "opacity", "label": "Opacity", "group": "Transform", "kind": "number", "desc": "Opacity of the whole group." }
+            {
+              "id": "offsetX",
+              "label": "Offset X",
+              "group": "Transform",
+              "kind": "number",
+              "desc": "Horizontal position of the group."
+            },
+            {
+              "id": "offsetY",
+              "label": "Offset Y",
+              "group": "Transform",
+              "kind": "number",
+              "desc": "Vertical position of the group."
+            },
+            {
+              "id": "scale",
+              "label": "Scale",
+              "group": "Transform",
+              "kind": "number",
+              "desc": "Scale of the group."
+            },
+            {
+              "id": "rotation",
+              "label": "Rotation",
+              "group": "Transform",
+              "kind": "number",
+              "desc": "Rotation of the group."
+            },
+            {
+              "id": "opacity",
+              "label": "Opacity",
+              "group": "Transform",
+              "kind": "number",
+              "desc": "Opacity of the whole group."
+            }
           ]
         }
       ]
@@ -115,10 +373,112 @@
           "label": "Transform",
           "desc": "Motion of this cell inside its own quadrant.",
           "lv3": [
-            { "id": "offsetX", "label": "Offset X", "group": "Transform", "kind": "number", "desc": "Horizontal offset of the cell inside its quadrant." },
-            { "id": "offsetY", "label": "Offset Y", "group": "Transform", "kind": "number", "desc": "Vertical offset of the cell inside its quadrant." },
-            { "id": "scale", "label": "Scale", "group": "Transform", "kind": "number", "desc": "Scale of the cell around its own centre, position unchanged." },
-            { "id": "rotation", "label": "Rotation", "group": "Transform", "kind": "number", "desc": "Rotation of the cell around its own centre." }
+            {
+              "id": "offsetX",
+              "label": "Offset X",
+              "group": "Transform",
+              "kind": "number",
+              "desc": "Horizontal offset of the cell inside its quadrant.",
+              "advanced": {
+                "motion": {
+                  "default": "fade",
+                  "options": [
+                    "fade",
+                    "fade+scale",
+                    "whole"
+                  ]
+                },
+                "direction": {
+                  "default": "right",
+                  "options": [
+                    "left",
+                    "right"
+                  ]
+                },
+                "easing": {
+                  "default": "ease-out",
+                  "options": [
+                    "linear",
+                    "ease-out",
+                    "spring"
+                  ]
+                },
+                "edge": {
+                  "default": "stop",
+                  "options": [
+                    "stop",
+                    "loop",
+                    "pingpong"
+                  ]
+                },
+                "range": {
+                  "unit": "cells",
+                  "derivedFrom": "grid",
+                  "min": 0
+                }
+              },
+              "unit": "percent of one cell pitch"
+            },
+            {
+              "id": "offsetY",
+              "label": "Offset Y",
+              "group": "Transform",
+              "kind": "number",
+              "desc": "Vertical offset of the cell inside its quadrant.",
+              "advanced": {
+                "motion": {
+                  "default": "fade",
+                  "options": [
+                    "fade",
+                    "fade+scale",
+                    "whole"
+                  ]
+                },
+                "direction": {
+                  "default": "down",
+                  "options": [
+                    "up",
+                    "down"
+                  ]
+                },
+                "easing": {
+                  "default": "ease-out",
+                  "options": [
+                    "linear",
+                    "ease-out",
+                    "spring"
+                  ]
+                },
+                "edge": {
+                  "default": "stop",
+                  "options": [
+                    "stop",
+                    "loop",
+                    "pingpong"
+                  ]
+                },
+                "range": {
+                  "unit": "cells",
+                  "derivedFrom": "grid",
+                  "min": 0
+                }
+              },
+              "unit": "percent of one cell pitch"
+            },
+            {
+              "id": "scale",
+              "label": "Scale",
+              "group": "Transform",
+              "kind": "number",
+              "desc": "Scale of the cell around its own centre, position unchanged."
+            },
+            {
+              "id": "rotation",
+              "label": "Rotation",
+              "group": "Transform",
+              "kind": "number",
+              "desc": "Rotation of the cell around its own centre."
+            }
           ]
         },
         {
@@ -126,8 +486,41 @@
           "label": "Appearance",
           "desc": "Look of this cell.",
           "lv3": [
-            { "id": "opacity", "label": "Opacity", "group": "Appearance", "kind": "number", "desc": "Opacity of this cell." },
-            { "id": "cornerRadius", "label": "Corner radius", "group": "Appearance", "kind": "number", "desc": "Corner radius of this cell; the merge with neighbours follows it." }
+            {
+              "id": "opacity",
+              "label": "Opacity",
+              "group": "Appearance",
+              "kind": "number",
+              "desc": "Opacity of this cell.",
+              "advanced": {
+                "range": {
+                  "unit": "percent",
+                  "default": [
+                    100,
+                    40
+                  ],
+                  "min": 0,
+                  "max": 100
+                }
+              }
+            },
+            {
+              "id": "cornerRadius",
+              "label": "Corner radius",
+              "group": "Appearance",
+              "kind": "number",
+              "desc": "Corner radius of this cell; the merge with neighbours follows it.",
+              "advanced": {
+                "range": {
+                  "unit": "percent",
+                  "default": [
+                    0,
+                    100
+                  ],
+                  "min": 0
+                }
+              }
+            }
           ]
         }
       ]

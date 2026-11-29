@@ -1,10 +1,18 @@
 ﻿// Focused browser audio engine for selected-cell reactivity.
 // The public surface is intentionally small: load/transport/analysis plus pure
 // signal shaping that can be tested without Web Audio.
+import type { DancingParams, Modulation } from './modulation'
 
 export type ReactionKey = 'db' | 'low-freq' | 'high-freq' | 'kick' | 'snare' | 'hihat' | 'freq-band' | 'bpm' | 'snap-hold' | 'stem' | 'harmony' | 'automation' | 'pulse-attack' | 'pulse-sustain'
 export type SnapTrigger = 'level' | 'kick' | 'snare' | 'hihat'
 export type Stem = 'drums' | 'bass' | 'vocals' | 'other'
+
+/**
+ * Which detector band an onset source reads: kick 0, snare 1, hihat 2, low 3. Sources without their own
+ * transient detector (level, BPM, stems...) fall back to the kick band.
+ */
+export const onsetBand = (key: ReactionKey): number =>
+  key === 'snare' ? 1 : key === 'hihat' ? 2 : key === 'low-freq' ? 3 : 0
 /** Stem proxies: without a separated source each stem is a frequency share of the same signal. */
 export const STEM_RANGES: Record<Stem, [number, number]> = {
   drums: [30, 150],
@@ -27,6 +35,30 @@ export type CellAudioDebug = {
   curve: number
   /** hi − lo of the auto-gain window: 0 means "constant signal, nothing to normalise" */
   gainRange: number
+  /** one reading per modulation, derived #0 first */
+  modulations: { id: string; rowId?: string; target: string; source: string; scope?: 'shape' | 'cells'; cellCount?: number; cells?: { x: number; y: number }[]; amount: number; delta: number; applied: boolean; reason?: 'disabled' | 'conflict' | 'no-cells' | 'no-ink' | 'no-geometry'; steps?: number }[]
+  /** T82: composed per-row output, exposed for deterministic browser verification. */
+  runtime?: {
+    properties: Record<string, number>
+    cells: Record<string, { scaleDelta: number; rotationDelta: number; alphaDelta: number; radiusDelta: number; innerRadiusDelta: number; paddingDelta: number; active: boolean }>
+    dancing: Partial<Record<'radius' | 'grain' | 'speed' | 'response', number>>
+    dancingEnabled: boolean
+    dancingScope: string
+    dancingDrive: number
+    modulations: { id: string; rowId?: string; target: string; source: string; scope?: 'shape' | 'cells'; cellCount?: number; cells?: { x: number; y: number }[]; amount: number; delta: number; applied: boolean; reason?: 'disabled' | 'conflict' | 'no-cells' | 'no-ink' | 'no-geometry'; steps?: number }[]
+    moves: { rowId: string; target: string; cells: { x: number; y: number }[]; selection: { x: number; y: number }[]; dx: number; dy: number; wrapX: boolean; wrapY: boolean }[]
+    selections: Record<string, { x: number; y: number }[]>
+  }
+  /** duplicate targets and friends: shown in the panel instead of stacking silently */
+  conflicts: string[]
+  /** onset counts per detector band (kick, snare, hihat, low): one movement step per onset */
+  onsets?: number[]
+  /** T27: the modulated group sent to the shader. `cells` is how many are picked, `on` the pass gate */
+  group?: { cells: number; on: number; offX: number; offY: number; moveX?: number; moveY?: number; scale?: number; rot?: number; alpha?: number; radius?: number; inner?: number; mask: number; coords?: string; rangeX?: number; rangeY?: number; grid?: { ox: number; oyBottom: number; cell: number; pw?: number; ph?: number } }
+  /** composed Dancing values after base + audio deltas */
+  dancing?: { radius: number; grain: number; speed: number; response: number; scope: string }
+  /** the kinetic field the pointer mirrors: level, selection, and the cell it is centred on */
+  kinetic?: { amt: number; selOn: number; selX: number; selY: number; radiusCells?: number }
   /** raw band level used for the radius, 0..1 */
   band: number
   enabled: boolean
@@ -35,10 +67,11 @@ export type CellAudioDebug = {
   configEnabled: boolean
   hasSelection: boolean
   engineId: string
+  /** T83: current ink-bearing cells, used to prove visual preconditions. */
+  filledCells?: CellCoord[]
 }
 
-export type ModCurve = 'linear' | 'exp' | 'spring'
-/** [silent, peak] sizes. 1 is the reference size: end < 1 shrinks, end > 1 grows. */
+export type ModCurve = 'linear' | 'exp' | 'spring'/** [silent, peak] sizes. 1 is the reference size: end < 1 shrinks, end > 1 grows. */
 export type ModulationRange = [number, number]
 
 export type CellAudioConfig = {
@@ -75,6 +108,10 @@ export type CellAudioConfig = {
   curve?: ModCurve
   /** global trims: they bound the whole chain, so a control at 1 stays playable */
   global?: Partial<GlobalConfig>
+  /** extra modulations (T22): the config's own reactTo is always modulation #0, targeting cell.size */
+  modulations?: Modulation[]
+  /** effects own their parameters; absent fields fall back to DANCING_DEFAULTS */
+  effects?: { dancing?: Partial<DancingParams> }
 }
 
 export type GlobalConfig = {
@@ -520,6 +557,8 @@ export class AudioEngine {
   /** level of each band on the unsmoothed window, 0..1: the floor under the onset envelope */
   private bandEnergy = new Float32Array(4)
   private onsetTimes: number[] = []
+  /** cumulative onsets per detector band (kick, snare, hihat, low): the movement steps read them */
+  private onsetCounts = new Int32Array(4)
   private level = 0
   private low = 0
   private high = 0
@@ -672,6 +711,10 @@ export class AudioEngine {
     const hitS = this.detect(1, bands[1], e1, nowMs, levelTarget, dt)
     const hitH = this.detect(2, bands[2], e2, nowMs, levelTarget, dt)
     const hitL = this.detect(3, bands[3], e3, nowMs, levelTarget, dt)
+    if (hitK) this.onsetCounts[0] += 1
+    if (hitS) this.onsetCounts[1] += 1
+    if (hitH) this.onsetCounts[2] += 1
+    if (hitL) this.onsetCounts[3] += 1
     this.prevOnsetFreq.set(this.onsetFreq)
 
     this.level = approach(this.level, levelTarget, dt, 0.05, 0.28)
@@ -687,6 +730,12 @@ export class AudioEngine {
       }
     }
     if (hitL) this.pushOnset(nowMs / 1000)
+  }
+
+  /** cumulative onsets: one movement step per onset of the source's own band */
+  onsetCount(key: ReactionKey | number = 'kick') {
+    const i = typeof key === 'number' ? key : onsetBand(key)
+    return this.onsetCounts[i] ?? 0
   }
 
   value(key: ReactionKey, opts: { band?: [number, number]; trigger?: SnapTrigger; stem?: Stem } = {}) {
@@ -760,6 +809,7 @@ export class AudioEngine {
   }
 
   private resetAnalysis() {
+    this.onsetCounts.fill(0)
     this.level = this.low = this.high = 0
     this.env.fill(0)
     this.wave.fill(0)

@@ -1,4 +1,4 @@
-import { StrictMode, useEffect, useRef, useState } from 'react'
+import { StrictMode, useEffect, useMemo, useRef, useState } from 'react'
 import type { ComponentType } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../index.css'
@@ -6,9 +6,12 @@ import Variant0 from './components/main.tsx'
 import Variant1 from './components/dense-riso.tsx'
 import Variant2 from './components/midnight-minimal.tsx'
 import { ControlsPanel, useControls } from './controls-ui'
-import CellAudioPanel from './components/cell-audio-panel'
-import ReactivityDevPanel from './components/reactivity-dev-panel'
+import AudioDock from './components/audio-dock'
 import { AudioEngine, configFromPreset, type CellAudioConfig, type CellAudioDebug, type CellCoord } from './lib/audio'
+import Parameters from './ui/parameters'
+import Timeline from './ui/timeline'
+import { makePresetRow, toggleRowCell, type PresetRow } from './lib/preset-row'
+import ToolPanel from './ui/tool-panel'
 import rawSchema from '../controls/main.json'
 const schema = (rawSchema as any).story
 
@@ -43,6 +46,7 @@ function App() {
   const [selectedCell, setSelectedCell] = useState<CellCoord | null>(null)
   const [shapeSelected, setShapeSelected] = useState(false)
   const [cells, setCells] = useState<CellCoord[]>([])
+  const [selectionEpoch, setSelectionEpoch] = useState(0)
   const [additive, setAdditive] = useState(false)
   const [debugRing, setDebugRing] = useState(false)
   const [fps, setFps] = useState(0)
@@ -53,8 +57,67 @@ function App() {
     return () => cancelAnimationFrame(raf)
   }, [])
   const [audioConfig, setAudioConfig] = useState<CellAudioConfig>({ ...configFromPreset('bass'), enabled: false, devPreset: 'Bass', range: [1, 0.55], force: 0.75 })
-  const [audioError, setAudioError] = useState('')
+  const [controlsOpen, setControlsOpen] = useState(false)
+  // T73: the dock starts empty; a row is created by binding a React-to path and parameter.
+  const [presetRows, setPresetRows] = useState<PresetRow[]>([])
+  const [activeRowId, setActiveRowId] = useState<string | null>(null)
+  const [rowPickMode, setRowPickMode] = useState(false)
+  const activePresetRow = presetRows.find((r) => r.id === activeRowId) ?? null
+  const addPresetRow = (): string => {
+    const id = `r${Date.now()}`
+    const target = shapeSelected ? 'Whole Shape' : selectedCell ? `Cell ${selectedCell.x + 1}·${selectedCell.y + 1}` : 'Whole Shape'
+    setPresetRows((rows) => [...rows, makePresetRow(id, { scene: 'Grid', element: target, param: '' }, '')])
+    setActiveRowId(id)
+    setRowPickMode(false)
+    return id
+  }
+  // T82: rows execute in the renderer's pure preset runtime. ActiveRowId is editing state only.
+  // The global audio config remains the no-row fallback and the transport's master enable.
+  useEffect(() => {
+    const hasEnabledBinding = presetRows.some((r) => r.enabled && r.modulations.some((m) => m.enabled !== false))
+    if (hasEnabledBinding) setAudioConfig((c) => c.enabled ? c : { ...c, enabled: true })
+  }, [presetRows])
+  const previewTimer = useRef<number | null>(null)
+  const previewRange = (id: string, range: [number, number]) => {
+    const original = presetRows.find((r) => r.id === id)?.range
+    if (!original) return
+    setPresetRows((rows) => rows.map((r) => (r.id === id ? { ...r, range } : r)))
+    if (previewTimer.current !== null) window.clearTimeout(previewTimer.current)
+    previewTimer.current = window.setTimeout(() => {
+      setPresetRows((rows) => rows.map((r) => (r.id === id ? { ...r, range: original } : r)))
+    }, 1200)
+  }
+  const activateRow = (id: string) => { setActiveRowId(id); setRowPickMode(false) }
+  const pickRowCells = (enabled: boolean) => {
+    setRowPickMode(enabled)
+    if (enabled) set('tool', 'select')
+  }
+  const clearRowCells = () => {
+    if (!activePresetRow || activePresetRow.scope !== 'cells') return
+    setPresetRows((rows) => rows.map((r) => (r.id === activePresetRow.id ? { ...r, cells: [], path: { ...r.path, element: 'Cells' } } : r)))
+    setSelectedCell(null); setCells([]); setSelectionEpoch((v) => v + 1)
+  }
+  const moveRowCells = (rowId: string, moved: CellCoord[]) => {
+    setPresetRows((rows) => rows.map((r) => {
+      if (r.id !== rowId || r.scope !== 'cells') return r
+      const same = r.cells.length === moved.length && r.cells.every((c, i) => c.x === moved[i]?.x && c.y === moved[i]?.y)
+      if (same) return r
+      return { ...r, cells: moved.map((c) => ({ ...c })), path: { ...r.path, element: `Cells (${moved.length})` } }
+    }))
+  }
   const [audioDebug, setAudioDebug] = useState<CellAudioDebug | null>(null)
+  // T60: only show a ghost on a row whose value the engine actually modulates. `cell.padding`
+  // modulates the picked group (U.cellPadding), not the global `padding` slider: a ghost there would
+  // claim the whole grid changed. The MODS row in the dev panel still shows that modulation.
+  const modulated = useMemo(() => {
+    const out: Record<string, { delta: number; source: string }> = {}
+    for (const m of audioDebug?.modulations ?? []) {
+      if (!m.applied || !m.delta) continue
+      const prop = m.target === 'grid.lineWidth' ? 'gridWidth' : null
+      if (prop) out[prop] = { delta: m.delta, source: m.source }
+    }
+    return out
+  }, [audioDebug])
   useEffect(() => () => audioRef.current?.stop(), [])
 
   // Cell picking: the canvas already reports the cell under a press when tool === 'select';
@@ -71,7 +134,7 @@ function App() {
       setAdditive(e.ctrlKey || e.metaKey)
       const el = e.target as HTMLElement | null
       const typing = !!el && (el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA')
-      if (e.key === 'Escape') { setSelectedCell(null); setCells([]); return }
+      if (e.key === 'Escape') { setSelectedCell(null); setCells([]); setSelectionEpoch(v => v + 1); return }
       if (typing || e.metaKey || e.ctrlKey || e.altKey) return
       if (e.key.toLowerCase() === 'c') { e.preventDefault(); toggleSelect() }
     }
@@ -81,84 +144,77 @@ function App() {
 
   const Variant = variants[variantId] ?? (() => null)
 
+  // T61–T63: benchmark-mode shell. Canvas + grid, Levels bar in flow below it, Parameters sidebar
+  // in flow at the right. Timeline comes back in T64.
   return (
-    <div style={{ display: 'flex', height: '100vh', width: '100vw' }}>
-      <div style={{ flex: 1, position: 'relative' }}>
-        <div style={{ position: 'absolute', top: 8, left: 8, zIndex: 10, display: 'flex', gap: 6 }}>
-          {Object.keys(byName).map(name => (
-            <button key={name} onClick={() => setVariantId(byName[name])}
-              style={{ padding: '4px 10px', background: variantId === byName[name] ? '#fff' : '#333', color: variantId === byName[name] ? '#000' : '#eee', border: 'none', cursor: 'pointer', borderRadius: 4 }}>
-              {name}
-            </button>
-          ))}
+    <div style={{ width: '100vw', height: '100vh', display: 'flex' }}>
+      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+        <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
+          <Variant
+            {...values}
+            audioEngine={audioRef.current}
+            audioConfig={audioConfig}
+            presetRows={presetRows}
+            activeRowId={activeRowId}
+            onRowCellsMove={moveRowCells}
+            selectedCell={activePresetRow?.scope === 'cells' ? activePresetRow.cells[0] ?? null : selectedCell}
+            selectedCells={activePresetRow?.scope === 'cells' ? activePresetRow.cells : cells}
+            selectionEpoch={selectionEpoch}
+            shapeSelected={shapeSelected || activePresetRow?.scope === 'shape'}
+            debugRing={debugRing}
+            onCellSelect={(c: CellCoord | null) => {
+              setSelectionEpoch(v => v + 1)
+              if (rowPickMode && activePresetRow?.scope === 'cells') {
+                if (!c) return
+                const next = toggleRowCell(activePresetRow.cells, c)
+                setPresetRows((rows) => rows.map((r) => (r.id === activePresetRow.id
+                  ? { ...r, cells: next, path: { ...r.path, element: next.length ? `Cells (${next.length})` : 'Cells' } }
+                  : r)))
+                setSelectedCell(next[0] ?? null)
+                setCells(next)
+                return
+              }
+              setSelectedCell(c)
+              if (!c) return
+              setCells((prev) => {
+                const i = prev.findIndex((q) => q.x === c.x && q.y === c.y)
+                if (i >= 0) return prev.filter((_, k) => k !== i)
+                return additive ? [...prev, c] : [c]
+              })
+            }}
+            onGroupMove={(moved: CellCoord[]) => { setSelectedCell(moved[0] ?? null); setCells(moved) }}
+            onAudioDebug={setAudioDebug}
+          />
         </div>
-        <div style={{ position: 'absolute', top: 44, left: 8, zIndex: 10, display: 'flex', gap: 6, alignItems: 'center' }}>
-          <button onClick={toggleSelect} title="Pick a cell on the canvas (C)"
-            style={{ padding: '4px 10px', display: 'flex', gap: 6, alignItems: 'center', background: isSelect ? '#8b5cf6' : '#333', color: isSelect ? '#fff' : '#eee', border: 'none', cursor: 'pointer', borderRadius: 4 }}>
-            <span aria-hidden style={{ width: 8, height: 8, border: '1.5px solid currentColor', borderRadius: 2, display: 'inline-block' }} />
-            {isSelect ? 'Picking cells' : 'Select cells'}
-          </button>
-          <span style={{ padding: '4px 8px', background: 'rgba(17,17,17,0.72)', color: '#bbb', borderRadius: 4, font: '11px ui-monospace, SFMono-Regular, Menlo, monospace' }}>
-            {fps} fps | {cells.length ? cells.length + " cell" + (cells.length > 1 ? "s" : "") : "no cell"}
-          </span>
-          {cells.length > 0 && (
-            <button onClick={() => { setSelectedCell(null); setCells([]) }} title="Clear selection (Esc)"
-              style={{ padding: '4px 8px', background: '#333', color: '#eee', border: 'none', cursor: 'pointer', borderRadius: 4 }}>
-              Clear
-            </button>
-          )}
-          <button onClick={() => setShapeSelected((v) => !v)}
-            title="Modulate the whole shape instead of one cell"
-            style={{ padding: '4px 10px', background: shapeSelected ? '#8b5cf6' : '#333', color: shapeSelected ? '#fff' : '#eee', border: 'none', cursor: 'pointer', borderRadius: 4 }}>
-            {shapeSelected ? 'Shape selected' : 'Select shape'}
-          </button>
-          {(isSelect || shapeSelected) && (
-            <span style={{ color: '#9a9aa5', fontSize: 11 }}>
-              {shapeSelected ? 'whole shape warps · click Select shape to exit' : 'click a filled cell · Esc clears · C exits'}
-            </span>
-          )}
-        </div>
-        <Variant
-          {...values}
-          audioEngine={audioRef.current}
-          audioConfig={audioConfig}
-          selectedCell={selectedCell}
-          selectedCells={cells}
+        <ToolPanel
+          tool={(values.tool ?? 'toggle') as 'toggle' | 'draw' | 'erase' | 'select'}
+          brushSize={Number(values.brushSize ?? 1)}
+          onTool={(t) => set('tool', t)}
+          onBrush={(n) => set('brushSize', n)}
           shapeSelected={shapeSelected}
-          debugRing={debugRing}
-          onCellSelect={(c: CellCoord | null) => {
-            setSelectedCell(c)
-            if (!c) return
-            setCells((prev) => {
-              const i = prev.findIndex((q) => q.x === c.x && q.y === c.y)
-              if (i >= 0) return prev.filter((_, k) => k !== i)
-              return additive ? [...prev, c] : [c]
-            })
-          }}
-          onAudioDebug={setAudioDebug}
+          onScope={(shape) => { setShapeSelected(shape); setSelectionEpoch(n => n + 1) }}
+          cells={rowPickMode && activePresetRow?.scope === 'cells' ? activePresetRow.cells : cells}
+          onClear={() => rowPickMode && activePresetRow?.scope === 'cells'
+            ? clearRowCells()
+            : (() => { setSelectedCell(null); setCells([]); setSelectionEpoch(v => v + 1) })()}
         />
-        <CellAudioPanel
+        <Timeline
           engine={audioRef.current}
-          config={audioConfig}
-          onConfig={setAudioConfig}
-          selected={selectedCell}
           debug={audioDebug}
-          debugRing={debugRing}
-          onDebugRing={setDebugRing}
-          onError={setAudioError}
-        />
-        <ReactivityDevPanel
-          engine={audioRef.current}
-          config={audioConfig}
-          onConfig={setAudioConfig}
           selected={selectedCell}
-          shapeSelected={shapeSelected}
-          onShapeSelected={setShapeSelected}
-          debug={audioDebug}
-          error={audioError}
+          activeRowId={activeRowId}
+          onActivateRow={activateRow}
+          onPickCells={pickRowCells}
+          rows={presetRows}
+          onRows={setPresetRows}
+          onAddRow={addPresetRow}
+          onPreviewRange={previewRange}
         />
       </div>
-      <ControlsPanel schema={schema as any} values={values} set={set} onReset={reset} />
+      <Parameters schema={schema as any} values={values} set={set} onReset={reset} modulated={modulated} />
+      <output data-role="runtime-debug" hidden>{JSON.stringify(audioDebug?.runtime ?? null)}</output>
+      <output data-role="scene-debug" hidden>{JSON.stringify(audioDebug?.group ?? null)}</output>
+      <output data-role="ink-debug" hidden>{JSON.stringify(audioDebug?.filledCells ?? null)}</output>
     </div>
   )
 }

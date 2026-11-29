@@ -1,4 +1,5 @@
 import { useState, useMemo } from 'react'
+import type { CSSProperties } from 'react'
 
 export type Control = {
   prop: string
@@ -15,7 +16,7 @@ export type Control = {
 export type Section = { title?: string | null; collapsible?: boolean; controls: Control[] }
 export type Schema = { sections: Section[]; values?: Record<string, any>; canvas?: any }
 
-function visible(c: Control, values: Record<string, any>) {
+export function visible(c: Control, values: Record<string, any>) {
   if (!c.visibleWhen) return true
   return values[c.visibleWhen.prop] === c.visibleWhen.equals
 }
@@ -34,7 +35,9 @@ export function useControls(schema: Schema, initial?: Record<string, any>) {
   return { values, set, reset }
 }
 
-export function ControlsPanel({ schema, values, set, onReset }: { schema: Schema; values: Record<string, any>; set: (p: string, v: any) => void; onReset: () => void }) {
+export type ModulatedProp = { delta: number; source: string }
+
+export function ControlsPanel({ schema, values, set, onReset, modulated = {} }: { schema: Schema; values: Record<string, any>; set: (p: string, v: any) => void; onReset: () => void; modulated?: Record<string, ModulatedProp> }) {
   return (
     <div style={{ width: 320, maxHeight: '100vh', overflow: 'auto', padding: 12, background: '#111', color: '#eee', fontSize: 12, fontFamily: 'system-ui' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
@@ -47,8 +50,11 @@ export function ControlsPanel({ schema, values, set, onReset }: { schema: Schema
           <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
             {s.controls.filter(c => visible(c, values)).map(c => (
               <div key={c.prop}>
-                <label style={{ display: 'block', marginBottom: 2 }}>{c.label || c.prop}</label>
-                {renderControl(c, values[c.prop], (v) => set(c.prop, v))}
+                <label style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 2 }}>
+                  <span>{c.label || c.prop}</span>
+                  {modulated[c.prop] && <span style={audioBadge}>audio</span>}
+                </label>
+                {renderControl(c, values[c.prop], (v) => set(c.prop, v), modulated[c.prop])}
               </div>
             ))}
           </div>
@@ -58,17 +64,29 @@ export function ControlsPanel({ schema, values, set, onReset }: { schema: Schema
   )
 }
 
-function renderControl(c: Control, val: any, onChange: (v: any) => void) {
+const audioBadge: CSSProperties = {
+  fontSize: 8, letterSpacing: 0.6, textTransform: 'uppercase', padding: '1px 4px', borderRadius: 3,
+  background: 'rgba(139,92,246,0.22)', color: '#c9b8ff', border: '1px solid rgba(139,92,246,0.35)',
+}
+
+export function renderControl(c: Control, val: any, onChange: (v: any) => void, mod?: ModulatedProp) {
   const v = val ?? c.default
   if (c.control === 'switch') {
     return <input type="checkbox" checked={!!v} onChange={e => onChange(e.target.checked)} />
   }
   if (c.control === 'slider') {
+    // base value on the left, the modulated value in violet: the engine never writes the base
+    const ghost = mod && typeof v === 'number' ? v + mod.delta : null
     return (
       <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
         <input type="range" min={c.min} max={c.max} step={c.step} value={v ?? 0}
           onChange={e => onChange(Number(e.target.value))} style={{ flex: 1 }} />
-        <span style={{ width: 48, textAlign: 'right' }}>{typeof v === 'number' ? v.toFixed(3) : v}</span>
+        <span style={{ width: 44, textAlign: 'right' }}>{typeof v === 'number' ? v.toFixed(2) : v}</span>
+        {ghost !== null && (
+          <span title={`${mod!.source} → this property`} style={{ width: 52, textAlign: 'right', color: '#c9b8ff', fontVariantNumeric: 'tabular-nums' }}>
+            → {ghost.toFixed(2)}
+          </span>
+        )}
       </div>
     )
   }

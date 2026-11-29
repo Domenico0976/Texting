@@ -16,6 +16,7 @@ import {
   glide,
   isSelectedCell,
   mixChannels,
+  onsetBand,
   radiusCells,
   rateFromSpeed,
   resolveCellScale,
@@ -386,3 +387,15 @@ test('snap & hold latches the hit and releases after the hold window', () => {
 
 
 
+
+test('a movement trigger reads the onset band of its own source', () => {
+  // kick, snare and hihat have their own transient detectors; the low band covers bass sources
+  assert.equal(onsetBand('kick'), 0)
+  assert.equal(onsetBand('snare'), 1)
+  assert.equal(onsetBand('hihat'), 2)
+  assert.equal(onsetBand('low-freq'), 3)
+  // a source without a transient detector falls back to the kick band instead of inventing a count
+  assert.equal(onsetBand('db'), 0)
+  assert.equal(onsetBand('bpm'), 0)
+  assert.equal(onsetBand('stem'), 0)
+})
