@@ -4,12 +4,21 @@ node_modules/
 # agent workspace, not part of the tool
 .omo/
 
+# V0 holds version folders. Only the active version is tracked;
+# the frozen reference stays untracked. (Note: `V0/` itself must NOT be
+# excluded, or git would never descend to evaluate the exception below.)
+V0/*
+!V0/Shape-Editor/
+
 # design artifacts, not part of the tool
 disegno/
 
 # dist/ is tracked on purpose: it is the runnable build.
 # Uncomment to stop shipping builds in the repo.
 # dist/
+
+# local probe/screenshot/svg artifacts (playwright runs, grid renders)
+output/
 
 # local env and OS/editor noise
 .env

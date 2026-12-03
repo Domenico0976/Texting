@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="it"><meta charset="utf-8"><title>T115 PROTOTYPE — goop su inchiostro (throwaway)</title>
+<style>body{font-family:system-ui;margin:24px;max-width:900px}h1{font-size:20px}.panel{border:1px solid #ccc;padding:12px;border-radius:8px;margin:12px 0}.accent{color:#2b3cff}button{margin:4px;padding:8px 12px}.tabs button.on{background:#2b3cff;color:#fff}canvas{border:1px solid #999}</style>
+<h1>T115 PROTOTYPE throwaway — il goop lavora sull'inchiostro, mai sui punti griglia?</h1>
+<p><b>Domanda:</b> se alzo il goop, la primitiva (inchiostro cella) deve restare ferma e deve crescere solo la gola? Oggi <span class="accent">inset=0.1·sin(π·d)</span> restringe la cella del 10% a metà — è questo il respiro sbagliato?</p>
+<div class="panel"><b>Stato corrente</b><div id="state">—</div></div>
+<div class="panel"><b>Free-play</b><br>
+<label>goop d <input id="d" type="range" min="0" max="1" step="0.01" value="0.5"></label>
+<label>force <input id="f" type="range" min="0" max="1" step="0.01" value="1"></label>
+<label>pinch <input id="p" type="range" min="0" max="1" step="0.01" value="0.3"></label>
+<label>decay <input id="dec" type="range" min="0" max="1" step="0.01" value="0.35"></label>
+<div id="btns"></div></div>
+<div class="panel tabs"><b>Walkthrough</b><br>
+<button data-t="0" class="on">1 ponte felice</button>
+<button data-t="1">2 bordo goop0</button>
+<button data-t="2">3 X vietata</button>
+<div id="walk"></div>
+<canvas id="cv" width="440" height="160"></canvas></div>
+<script>
+// puro modulo logica — sollevabile in goop.ts
+const OLD={inset:d=>0.1*Math.sin(Math.PI*d),hx:(size,d)=>0.5*size*(1-OLD.inset(d))};
+const NEW={inset:()=>0,hx:(size)=>0.5*size};
+const sideReach=(d,f,dec,p)=>Math.min(0.5,0.65*Math.pow(d,3)*f*(1-0.5*dec)*(1-0.75*p));
+const S={d:0.5,f:1,p:0.3,dec:0.35,tab:0};
+const walks=[
+ {t:"2 celle affiancate, goop 0→1. Guarda: OLD restringe hx a metà, NEW resta 0.5.",steps:[["d=0",()=>S.d=0],["d=0.5",()=>S.d=0.5],["d=1",()=>S.d=1]]},
+ {t:"bordo goop0: silhouette bordo = interno, nessuna smoothUnion. OLD ok qui, il bug alone è nel render mask non qui.",steps:[["d=0",()=>{S.d=0;S.f=1}],["forza 0",()=>S.f=0]]},
+ {t:"X vietata: diagonale mai asta. La gola resta cappata da inradius, non dal punto griglia.",steps:[["pinch 0.9",()=>S.p=0.9],["pinch 0",()=>S.p=0]]}];
+function render(){const hxO=OLD.hx(1,S.d),hxN=NEW.hx(1),r=sideReach(S.d,S.f,S.dec,S.p);
+ document.getElementById('state').innerHTML=`d=${S.d.toFixed(2)} force=${S.f} pinch=${S.p} decay=${S.dec}<br>hx OLD=<b>${hxO.toFixed(3)}</b> (respira) · hx NEW=<b>${hxN.toFixed(3)}</b> (fermo) · sideReach=${r.toFixed(3)}`;
+ document.getElementById('walk').textContent=walks[S.tab].t;
+ const c=document.getElementById('cv').getContext('2d');c.clearRect(0,0,440,160);
+ const draw=(y,hx,col)=>{c.fillStyle=col;c.beginPath();c.arc(120,y,hx*80,0,7);c.fill();c.beginPath();c.arc(320,y,hx*80,0,7);c.fill();c.fillRect(120,y-4,200,8)};
+ draw(50,hxO,'#999');draw(120,hxN,'#2b3cff');}
+['d','f','p','dec'].forEach(id=>document.getElementById(id).oninput=e=>{S[{d:'d',f:'f',p:'p',dec:'dec'}[id]]=+e.target.value;render()});
+const B=document.getElementById('btns');walks.forEach((w,i)=>w.steps.forEach(([l,fn])=>{const b=document.createElement('button');b.textContent=l;b.onclick=()=>{fn();render()};B.appendChild(b)}));
+document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{S.tab=+b.dataset.t;document.querySelectorAll('.tabs button').forEach(x=>x.classList.remove('on'));b.classList.add('on');render()});
+render();
+</script>
+</html>
