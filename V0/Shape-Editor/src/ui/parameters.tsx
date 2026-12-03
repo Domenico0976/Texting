@@ -1,7 +1,7 @@
 // T63 — Sezione parametri: tre tab (Forma / Look / General) che distribuiscono le 14 sezioni
 // dello schema in dropdown. UI basica, nessun design system: la logica e` la stessa di ControlsPanel.
 import { useState } from 'react'
-import { renderControl, visible, type ModulatedProp, type Schema } from '../controls-ui'
+import { renderControl, visible, ModulationDiamond, type ModulatedProp, type Schema } from '../controls-ui'
 import CellsInspector from './cells-inspector'
 import AdvancedPanel from './advanced-panel'
 import {
@@ -26,6 +26,9 @@ type Props = {
   cellGlobals?: GlobalCellDefaults
   cellOverrides?: CellOverrideStore
   onCellPatch?: (ids: readonly number[], patch: CellOverride) => void
+  shapeSelected?: boolean
+  onScope?: (shape: boolean) => void
+  onClearSelection?: () => void
 }
 
 const TABS: { id: TabId; label: string; sections: string[] }[] = [
@@ -39,12 +42,37 @@ const TAB_OF: Record<string, TabId> = Object.fromEntries(
 )
 const FIRST_OPEN: Record<TabId, string> = { forma: 'Glyph', look: 'Grid lines', general: 'Motion', celle: '' }
 
-export default function Parameters({ schema, values, set, onReset, modulated = {}, selectedCellIds = [], cellGlobals, cellOverrides = new Map(), onCellPatch }: Props) {
+export default function Parameters({ schema, values, set, onReset, modulated = {}, selectedCellIds = [], cellGlobals, cellOverrides = new Map(), onCellPatch, shapeSelected, onScope, onClearSelection }: Props) {
   const [tab, setTab] = useState<TabId>('forma')
   const [open, setOpen] = useState<Record<string, boolean>>({ Glyph: true, 'Grid lines': true, Motion: true })
   const [advanced, setAdvanced] = useState(initialAdvancedPanelState)
   const linkedProps = new Set(linkedJunctionProps(advanced))
   const sections = schema.sections.filter((s) => TAB_OF[s.title ?? ''] === tab)
+  // T130: per-tool panel. Same sources as the toolbar (values + main.tsx state), no new state:
+  // select = scope + readout + Clear + jump to Celle; draw/toggle = brush + scope; erase = brush + Clear.
+  const tool = String(values.tool ?? 'toggle')
+  const brushSize = Number(values.brushSize ?? 1)
+  const selectionCount = selectedCellIds.length
+  const pill = (active: boolean) => ({
+    padding: '2px 8px', cursor: 'pointer', borderRadius: 4,
+    background: active ? '#8b5cf6' : '#222', color: active ? '#fff' : '#bbb', border: '1px solid #333',
+  })
+  const scopeButtons = onScope ? (<>
+    <button onClick={() => onScope(false)} aria-pressed={!shapeSelected} title="Edit cells" style={pill(!shapeSelected)}>Cells</button>
+    <button onClick={() => onScope(true)} aria-pressed={!!shapeSelected} title="Edit shape" style={pill(!!shapeSelected)}>Shape</button>
+  </>) : null
+  const brushControl = (
+    <label style={{ display: 'flex', alignItems: 'center', gap: 4, color: '#aaa', fontSize: 11 }}>
+      Brush
+      <input type="range" min={1} max={4} step={1} value={brushSize} aria-label="Brush size"
+        onChange={(e) => set('brushSize', Number(e.target.value))} style={{ width: 64 }} />
+      <span style={{ width: 14 }}>{brushSize}</span>
+    </label>
+  )
+  const clearButton = onClearSelection ? (
+    <button onClick={onClearSelection} disabled={selectionCount === 0} title="Clear selection (Esc)"
+      style={{ ...pill(false), cursor: selectionCount ? 'pointer' : 'default', opacity: selectionCount ? 1 : 0.5 }}>Clear</button>
+  ) : null
 
   return (
     <aside style={{ width: 320, flex: 'none', background: '#111', color: '#eee', borderLeft: '1px solid #333', overflow: 'auto', fontFamily: 'system-ui', fontSize: 12 }}>
@@ -52,6 +80,19 @@ export default function Parameters({ schema, values, set, onReset, modulated = {
         <strong>Parameters</strong>
         <button onClick={onReset} style={{ background: '#333', color: '#eee', border: 'none', padding: '2px 8px', cursor: 'pointer' }}>Reset</button>
       </header>
+      <div data-role="tool-panel" role="group" aria-label={`Active tool: ${tool}`}
+        style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 10px', borderBottom: '1px solid #333', flexWrap: 'wrap' }}>
+        <span style={{ color: '#c9b8ff', textTransform: 'capitalize', fontWeight: 600 }}>{tool}</span>
+        {tool === 'select' && (<>
+          <span style={{ color: '#888', fontSize: 11 }}>{selectionCount ? `${selectionCount} cell${selectionCount > 1 ? 's' : ''}` : 'no cell'}</span>
+          {scopeButtons}
+          <button onClick={() => setTab('celle')} style={pill(tab === 'celle')} title="Open the Cells tab">Celle</button>
+          {clearButton}
+        </>)}
+        {tool === 'draw' && (<>{brushControl}{scopeButtons}</>)}
+        {tool === 'toggle' && (<>{brushControl}{scopeButtons}</>)}
+        {tool === 'erase' && (<>{brushControl}{clearButton}</>)}
+      </div>
       <nav role="tablist" aria-label="Parameter sections" style={{ display: 'flex', padding: '0 6px', borderBottom: '1px solid #333' }}>
         {TABS.map((t) => (
           <button key={t.id} role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)}
@@ -90,7 +131,7 @@ export default function Parameters({ schema, values, set, onReset, modulated = {
                       <label style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 2 }}>
                         <span>{c.label || c.prop}</span>
                         {c.advanced && <span style={{ fontSize: 8, textTransform: 'uppercase', color: '#f59e0b', border: '1px solid rgba(245,158,11,0.35)', borderRadius: 3, padding: '1px 4px' }}>adv</span>}
-                        {modulated[c.prop] && <span style={{ fontSize: 8, textTransform: 'uppercase', color: '#c9b8ff', border: '1px solid rgba(139,92,246,0.35)', borderRadius: 3, padding: '1px 4px' }}>audio</span>}
+                        {modulated[c.prop] && <ModulationDiamond title={`Modulated by ${modulated[c.prop].source}`} />}
                       </label>
                       {renderControl(c, values[c.prop], (v) => set(c.prop, v), modulated[c.prop])}
                     </div>

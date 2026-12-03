@@ -28,6 +28,7 @@ export type CellInspectorRow = {
   max: number
   step: number
   value: number
+  base: number
   mixed: boolean
   overridden: boolean
 }
@@ -54,6 +55,7 @@ export const cellInspectorRows = (
 ): CellInspectorRow[] => {
   const valid = [...new Set(ids.filter((id) => Number.isInteger(id) && id > 0))]
   if (!valid.length) return []
+  const base = resolveCellValues(globals)
   return CELL_PROPERTY_NAMES.map((property) => {
     const meta = CELL_PROPERTIES[property]
     const values = valid.map((id) => resolveCellValues(globals, overrides.get(id))[property])
@@ -65,8 +67,30 @@ export const cellInspectorRows = (
       max: meta.max,
       step: stepFor(meta.min, meta.max),
       value: values[0],
+      base: base[property],
       mixed: values.some((value) => Math.abs(value - values[0]) > 1e-6),
       overridden: valid.some((id) => overrides.get(id)?.[property] !== undefined),
+    }
+  })
+}
+
+/** T131: Shape base rows for the no-selection state. Same layout as the
+inspector rows, read-only: value and base coincide, nothing is overridden. */
+export const cellBaseRows = (globals: GlobalCellDefaults): CellInspectorRow[] => {
+  const base = resolveCellValues(globals)
+  return CELL_PROPERTY_NAMES.map((property) => {
+    const meta = CELL_PROPERTIES[property]
+    return {
+      property,
+      label: meta.label,
+      unit: meta.unit,
+      min: meta.min,
+      max: meta.max,
+      step: stepFor(meta.min, meta.max),
+      value: base[property],
+      base: base[property],
+      mixed: false,
+      overridden: false,
     }
   })
 }

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   applyCellPatch,
+  cellBaseRows,
   CELL_PROPERTY_GROUPS,
   canonicalCellProperty,
   cellInspectorRows,
@@ -36,6 +37,32 @@ test('inspector rows expose effective values, mixed state and override ownership
   assert.equal(opacity.mixed, true)
   assert.equal(opacity.overridden, true)
   assert.deepEqual(cellInspectorRows([], globals, overrides), [])
+})
+
+test('base rows expose the Shape base read-only: value equals base, nothing overridden', () => {
+  const globals = defaultCellGlobals()
+  globals.size = 1.2
+  const rows = cellBaseRows(globals)
+  assert.equal(rows.length, 11)
+  for (const row of rows) {
+    assert.equal(row.value, row.base)
+    assert.equal(row.mixed, false)
+    assert.equal(row.overridden, false)
+  }
+  assert.equal(rows.find((row) => row.property === 'size')!.value, 1.2)
+})
+
+test('inspector rows carry the Shape base next to the effective value', () => {
+  const globals = defaultCellGlobals()
+  const overrides = new Map([[1, { size: 1.2 }]])
+  const rows = cellInspectorRows([1], globals, overrides)
+  const size = rows.find((row) => row.property === 'size')!
+  assert.equal(size.value, 1.2)
+  assert.equal(size.base, globals.size)
+  assert.equal(size.overridden, true)
+  const roundness = rows.find((row) => row.property === 'roundness')!
+  assert.equal(roundness.value, roundness.base)
+  assert.equal(roundness.overridden, false)
 })
 
 test('editing the inspector patches only selected identities and keeps the store immutable', () => {

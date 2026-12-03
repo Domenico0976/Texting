@@ -1,5 +1,6 @@
 import { useState, useMemo } from 'react'
 import type { CSSProperties } from 'react'
+import { baseFromLive, liveValue } from './lib/modulated-row'
 
 export type Control = {
   prop: string
@@ -39,6 +40,16 @@ export function useControls(schema: Schema, initial?: Record<string, any>) {
 
 export type ModulatedProp = { delta: number; source: string }
 
+/** Figma Atom/ModulationDot: 8px violet diamond in a 12px box. Indicator only, never text. */
+export function ModulationDiamond({ title = 'Modulated' }: { title?: string }) {
+  return (
+    <span title={title} role="img" aria-label={title}
+      style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 12, height: 12, flex: 'none' }}>
+      <span style={{ width: 8, height: 8, transform: 'rotate(45deg)', background: '#8b5cf6', borderRadius: 1.5 }} />
+    </span>
+  )
+}
+
 export function ControlsPanel({ schema, values, set, onReset, modulated = {} }: { schema: Schema; values: Record<string, any>; set: (p: string, v: any) => void; onReset: () => void; modulated?: Record<string, ModulatedProp> }) {
   return (
     <div style={{ width: 320, maxHeight: '100vh', overflow: 'auto', padding: 12, background: '#111', color: '#eee', fontSize: 12, fontFamily: 'system-ui' }}>
@@ -77,18 +88,17 @@ export function renderControl(c: Control, val: any, onChange: (v: any) => void, 
     return <input type="checkbox" checked={!!v} onChange={e => onChange(e.target.checked)} />
   }
   if (c.control === 'slider') {
-    // base value on the left, the modulated value in violet: the engine never writes the base
-    const ghost = mod && typeof v === 'number' ? v + mod.delta : null
+    // Figma ModulatedRow: the knob tracks the live (base + delta) value clamped
+    // to the range, the chip prints the exact base. The engine never writes the base.
+    const base = typeof v === 'number' ? v : 0
+    const delta = mod && typeof v === 'number' ? mod.delta : 0
     return (
       <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-        <input type="range" min={c.min} max={c.max} step={c.step} value={v ?? 0}
-          onChange={e => onChange(Number(e.target.value))} style={{ flex: 1 }} />
+        <input type="range" min={c.min} max={c.max} step={c.step}
+          value={liveValue(base, delta, c.min, c.max)}
+          onChange={e => onChange(baseFromLive(Number(e.target.value), delta, c.min, c.max))}
+          style={{ flex: 1 }} />
         <span style={{ width: 44, textAlign: 'right' }}>{typeof v === 'number' ? v.toFixed(2) : v}</span>
-        {ghost !== null && (
-          <span title={`${mod!.source} → this property`} style={{ width: 52, textAlign: 'right', color: '#c9b8ff', fontVariantNumeric: 'tabular-nums' }}>
-            → {ghost.toFixed(2)}
-          </span>
-        )}
       </div>
     )
   }

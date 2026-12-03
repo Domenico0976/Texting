@@ -165,13 +165,18 @@ function App() {
   })
 
   const Variant = variants[variantId] ?? (() => null)
-  const exportSvg = async () => {
-    const svg = await svgExportRef.current?.()
+  const exportSvg = async () => {    const svg = await svgExportRef.current?.()
     if (!svg) return
     const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }))
     const link = document.createElement('a')
     link.href = url; link.download = 'shape-editor.svg'; link.click()
     window.setTimeout(() => URL.revokeObjectURL(url), 0)
+  }
+  // T130: single source for scope + selection clearing, shared by the toolbar and the inspector tool panel.
+  const setScope = (shape: boolean) => { setShapeSelected(shape); setSelectionEpoch((n) => n + 1) }
+  const clearSelection = () => {
+    if (rowPickMode && activePresetRow?.scope === 'cells') { clearRowCells(); return }
+    setSelectedCell(null); setCells([]); setSelectedCellIds([]); setSelectionEpoch((v) => v + 1)
   }
 
   // T61–T63: benchmark-mode shell. Canvas + grid, Levels bar in flow below it, Parameters sidebar
@@ -230,11 +235,9 @@ function App() {
           onTool={(t) => set('tool', t)}
           onBrush={(n) => set('brushSize', n)}
           shapeSelected={shapeSelected}
-          onScope={(shape) => { setShapeSelected(shape); setSelectionEpoch(n => n + 1) }}
+          onScope={setScope}
           cells={rowPickMode && activePresetRow?.scope === 'cells' ? activePresetRow.cells : cells}
-          onClear={() => rowPickMode && activePresetRow?.scope === 'cells'
-            ? clearRowCells()
-            : (() => { setSelectedCell(null); setCells([]); setSelectedCellIds([]); setSelectionEpoch(v => v + 1) })()}
+          onClear={clearSelection}
           onExportSvg={exportSvg}
         />
         <Timeline
@@ -261,6 +264,9 @@ function App() {
         cellGlobals={cellGlobals}
         cellOverrides={cellOverrides}
         onCellPatch={(ids, patch) => setCellOverrides((store) => applyCellPatch(store, ids, patch))}
+        shapeSelected={shapeSelected}
+        onScope={setScope}
+        onClearSelection={clearSelection}
       />
       <output data-role="runtime-debug" hidden>{JSON.stringify(audioDebug?.runtime ?? null)}</output>
       <output data-role="scene-debug" hidden>{JSON.stringify(audioDebug?.group ?? null)}</output>

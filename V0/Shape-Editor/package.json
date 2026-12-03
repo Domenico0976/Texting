@@ -7,7 +7,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/lib/audio.test.ts src/lib/preset-copy.test.ts src/lib/modulation.test.ts src/lib/cell-travel.test.ts src/lib/grid-map.test.ts src/lib/kinetic.test.ts src/lib/goop.test.ts src/lib/cell-move.test.ts src/lib/preset-row.test.ts src/lib/preset-export.test.ts src/lib/demo-audio.test.ts src/lib/modulation-catalog.test.ts src/lib/modulation-drive.test.ts src/lib/preset-runtime.test.ts src/lib/cell-identity.test.ts src/lib/cell-overrides.test.ts src/lib/cell-field.test.ts src/lib/cell-identity-resolver.test.ts src/lib/cell-inspector.test.ts src/lib/advanced-panels.test.ts src/lib/cell-audio.test.ts src/lib/field.test.ts src/lib/field-hit-test.test.ts src/lib/marching-squares.test.ts src/lib/metaball-presets.test.ts"
+    "test": "node --test src/lib/audio.test.ts src/lib/preset-copy.test.ts src/lib/modulation.test.ts src/lib/cell-travel.test.ts src/lib/grid-map.test.ts src/lib/kinetic.test.ts src/lib/goop.test.ts src/lib/cell-move.test.ts src/lib/preset-row.test.ts src/lib/preset-export.test.ts src/lib/demo-audio.test.ts src/lib/modulation-catalog.test.ts src/lib/modulation-drive.test.ts src/lib/preset-runtime.test.ts src/lib/cell-identity.test.ts src/lib/cell-overrides.test.ts src/lib/cell-field.test.ts src/lib/cell-identity-resolver.test.ts src/lib/cell-inspector.test.ts src/lib/advanced-panels.test.ts src/lib/modulated-row.test.ts src/lib/cell-audio.test.ts src/lib/field.test.ts src/lib/field-hit-test.test.ts src/lib/marching-squares.test.ts src/lib/metaball-presets.test.ts"
   },
   "dependencies": {
     "three": "^0.186.0"

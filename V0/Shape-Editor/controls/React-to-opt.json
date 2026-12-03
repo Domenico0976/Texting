@@ -1,20 +1,20 @@
 {
   "name": "React-to-opt",
-  "version": "2.3.0",
+  "version": "2.8.0",
   "depth": 3,
   "depthRule": "Three levels only: lv1 = element of the selected scene, lv2 = branch, lv3 = the parameter that receives the modulation. Grouping is the 'group' field of each lv3 entry, rendered as a heading inside the lv3 column. Picker columns = Element | Branch | Parameter; the scene is context in the header.",
   "membershipRule": "Only entries that CAN be modulated by audio exist here. A property that cannot receive a modulation is not listed at all: it lives exclusively in the panel that owns it (Appearance, Grid, Export). Hiding it removes noise from the picker.",
   "ownershipRule": "This file owns per-element audio modulation only. Scene flow, scene timing and transitions live in Scenes-opt.json.",
   "rules": {
     "uniquePath": "One modulator per exact lv1/lv2/lv3 path. Different paths on the same element are allowed.",
-    "audioCeiling": "The value set in the panel is the CEILING: audio drives the parameter from 0 to that value, never beyond. On the modulation the ceiling is `ceiling` in the target unit and is clamped to the parameter own max: grid range in cells for offsetX/Y, 180 degrees for rotation, 1 for scale and opacity, 0.5 for corner radius, or the numeric Dancing span. Absent = the parameter max.",
-    "audioEasing": "Every modulated parameter owns its easing (attack, release, curve), set in the panel that owns the parameter.",
+    "audioCeiling": "The value set in the panel is the CEILING: audio drives the parameter from 0 to that value, never beyond. On the modulation the ceiling is `ceiling` in the target unit and is clamped to the parameter own max: grid range in cells for offsetX/Y, 180 degrees for rotation, 1 for scale and opacity, 0.5 for corner radius, or the numeric Dancing span. Absent = the parameter max. For a signed parameter (scale) the range can include negative values: the value knob is the signed ceiling and the audio sweeps the signed range.",
+    "audioEasing": "Every modulated parameter easing (attack, release, curve) is set in the Reactivity panel, audio-side. The parameter advanced panel does not own easing.",
     "noiseScope": "Noise is a shape-level field that randomizes the cells. It is not a texture over the shape and does not modify the drawing.",
     "noiseLoop": "Proportional loop on stretch, seamless, responsive to the current columns/rows. One noise per shape.",
     "cellPicker": "Cells are picked on the canvas, never from a list. Selecting Cell hides the panel and gives the grid focus: a frame, an x top-left, a counter, click to select and ctrl+click to toggle; Enter confirms and returns to ReactTo with the selected group. The foot path shows the selected cells.",
     "effectLevel": "A lv3 entry of kind 'effect' is the effect itself. Its parameters are not a fourth picker level: they open in the effect panel, where each one declares its own modulation slot.",
     "dancingModulation": "Dancing exposes numeric modulation slots for radius (0.5..3 cells), grain (0..1), speed (0.3..1.6) and response (0..1). Scope stays manual because it is categorical. Deltas compose over the base Dancing values and clamp in the same units.",
-    "advancedParams": "A moving parameter owns advanced settings with no audio inside: its value as a percentage (first element, live with the sound), the range of the movement in cells before stop or loop, group or whole-shape scope, direction on its own axis, and stop | loop | pingpong at the edge. Timing comes from the audio; there is no duration. The Range panel has a Preview control that auditions the selected range on the shape; it does not create audio or change the saved range.",
+    "advancedParams": "A moving parameter owns advanced settings with no audio inside: its value as a percentage (first element, live with the sound), the range of the movement, motion, direction on its own axis, and stop | loop | pingpong at the edge. Timing comes from the audio; there is no duration and no easing here: easing belongs to the Reactivity audio panel. The Range panel has a Preview control that auditions the selected range on the shape; it does not create audio or change the saved range.",
     "edgeLoop": "At the edge the cell either stops or loops: leaving one side brings it back on the opposite side, same row (offsetX) or same column (offsetY), cycling while the preset keeps triggering. No cell is duplicated: the loop is a position rule, not a copy.",
     "inspectorUnit": "A parameter visible in the inspector is shown as a percentage of its usable range, never as a snap per cell: a 32x32 grid would need 32 stops on a slider. offsetX/offsetY = % of one cell pitch, scale = % of the cell pitch, rotation = degrees. The readout is the parameter value (the ceiling the audio drives).",
     "paramHistory": "Each parameter keeps its own history (last 8 values, with the label of the edit) and a Reset to the value it had before the first edit. This history is separate from the editor undo: undoing a parameter must not undo the selection.",
@@ -23,7 +23,14 @@
     "panelContext": "The advanced panel has two openings with the same settings but not the same head: opened from the property row it shows no knob (the knob is right there, repeating it is noise); opened beside the reactivity panel it shows the knob and the value, because the property row is not visible there. One value either way.",
     "inkScale": "scale, rotation and opacity transform the ink of the picked group inside its cells. scale is a shrink fraction (uniform 1 - delta, 1 = untouched) and the pass keeps the source cell only (floor(src) === floor(home)), so shrinking never samples the neighbours. rotation is degrees in the panel, radians in the shader, clockwise. opacity fades the ink out (uniform 1 - delta). Growing a cell beyond its own square is a separate decision (spill), not the default.",
     "inkRadius": "cornerRadius modulates the convex corners of the picked cell only: sdfCore takes the radius as an argument, the base pass uses the global corner radius and the moved pass the cell's own (base - delta). The base is already the ceiling (0.5 = quarter circle), so the modulation squares the corners; fused corners are inner fillets (innerRadius) and do not change. A cell with no free corner shows no difference, by construction.",
-    "movement": "Movement is stepped in grid data, not a visual sweep: every onset translates the picked group or whole filled shape by one cell and it stays there. stop ends at the range; loop ignores the range and wraps on the grid (pacman); pingpong bounces inside the range. The range is frozen for the current selection, and the step sign follows direction: left/up are negative, right/down positive. The trigger is the engine onset count of the modulation source own band (kick 0, snare 1, hihat 2, low-freq 3; other sources fall back to kick), one step per onset. The destination grid is authoritative for SDF, goop, selection, and pointer hit testing."
+    "movement": "Movement moves the ink inside the grid, not a visual sweep. The occupied cell is the zero; the range starts from it. Motion defines how the cells are animated during the movement, Direction the axis and sign, At the edge what happens when the shape hits the side. The destination grid is authoritative for SDF, goop, selection and pointer hit testing.",
+    "audioDefault": "With audio modulation the canvas always returns to the default, unaltered state when the audio is paused, and starts modulating when the audio plays. No modulated value persists in the default state.",
+    "manipulableOnly": "ReactTo lists only parameters that exist and are manually manipulable in the Inspector for the Shape or Cell context. The ReactTo path must match the Inspector row. If a parameter has no Inspector control, it is not a target: add the row to the Inspector or remove it from ReactTo.",
+    "scale": "Scale is a real whole-shape scaling, proportional to the grid and the cells the shape occupies. 0 = scale equal. Negative values reduce the shape: it keeps its appearance, fills fewer cells, and the cells move toward the shape centroid (not the grid centre) until a single point. Positive values grow the shape up to gridCells / shapeCells: if the ratio is 1 the positive max is 0; if the ratio is greater than 1 the shape has room for extra cells (5x5 shape in 6x6 grid = 36/25 = 1.44, one extra cell). The default range min is 0; to allow reduction the range must include negative values. The value knob respects this signed range.",
+    "cellSize": "Cell size modulation does not use whole-shape scale. A single cell size works on its cell padding, producing central sizing inside its own quadrant; neighbours are not rescaled.",
+    "toolOutsideAudio": "Draw, Erase and Toggle settings (Size, Hover, Flash, Brush dynamics, Stroke) are tool behaviour, not ReactTo targets. They stay in the Inspector only; there is no Tool lv1 and no audio modulation for them.",
+    "cellOverride": "Cell gap, Cell density and Cell padding live in Select. With cells selected, the values are per-cell: the override follows the cell selection and Reset clears it. The override is not a new parameter; it specializes the selected cells.",
+    "glyphReferencesDisabled": "While cells are selected, Grid/Glyph references are disabled and cannot be activated: the Select cells mode works directly on cells, so the glyph reference insert is not available."
   },
   "lv1": [
     {
@@ -41,7 +48,7 @@
               "label": "Offset X",
               "group": "Transform",
               "kind": "number",
-              "desc": "Moves the whole shape horizontally by n cells; the cell displacement and the shape appearance are preserved during the movement.",
+              "desc": "Moves the ink inside the grid horizontally; the occupied cell is the zero and the range starts from it. The shape appearance is preserved during the movement.",
               "unit": "cells",
               "advanced": {
                 "motion": {
@@ -49,7 +56,7 @@
                   "options": [
                     "fade",
                     "fade+scale",
-                    "whole"
+                    "scale"
                   ]
                 },
                 "direction": {
@@ -57,14 +64,6 @@
                   "options": [
                     "left",
                     "right"
-                  ]
-                },
-                "easing": {
-                  "default": "ease-out",
-                  "options": [
-                    "linear",
-                    "ease-out",
-                    "spring"
                   ]
                 },
                 "edge": {
@@ -87,7 +86,7 @@
               "label": "Offset Y",
               "group": "Transform",
               "kind": "number",
-              "desc": "Moves the whole shape vertically by n cells; the cell displacement and the shape appearance are preserved during the movement.",
+              "desc": "Moves the ink inside the grid vertically; the occupied cell is the zero and the range starts from it. The shape appearance is preserved during the movement.",
               "unit": "cells",
               "advanced": {
                 "motion": {
@@ -103,14 +102,6 @@
                   "options": [
                     "up",
                     "down"
-                  ]
-                },
-                "easing": {
-                  "default": "ease-out",
-                  "options": [
-                    "linear",
-                    "ease-out",
-                    "spring"
                   ]
                 },
                 "edge": {
@@ -133,27 +124,16 @@
               "label": "Scale",
               "group": "Transform",
               "kind": "number",
-              "desc": "Random scaling of the cells using the cell-size modulation system already in the dev; keeps the ratio of the other quadrants and the neighbours respond correctly. Proportional or independent width/height, not a Dancing-style cell movement.",
+              "desc": "Real whole-shape scaling, proportional to the grid and the cells occupied. 0 = scale equal; negative values reduce the shape, fill fewer cells and move the cells toward the shape centroid until a point; positive values grow up to gridCells / shapeCells. Cell size modulation uses cell padding instead.",
               "unit": "percent",
               "advanced": {
-                "mode": {
-                  "default": "proportional",
-                  "options": [
-                    "proportional",
-                    "independent"
-                  ]
-                },
                 "range": {
                   "unit": "percent",
-                  "min": 0
-                },
-                "easing": {
-                  "default": "ease-out",
-                  "options": [
-                    "linear",
-                    "ease-out",
-                    "spring"
-                  ]
+                  "defaultMin": 0,
+                  "negativeAllowed": true,
+                  "zero": "scale equal",
+                  "max": "gridCells / shapeCells",
+                  "example": "5x5 shape in 6x6 grid = 36/25 = 1.44, one extra cell"
                 }
               }
             },
@@ -162,7 +142,7 @@
               "label": "Rotation",
               "group": "Transform",
               "kind": "number",
-              "desc": "Rotates the shape left or right, keeping the whole shape within its size; rotation is locked on the X axis.",
+              "desc": "Rotates the whole shape left or right, keeping the shape within its size; rotation is locked on the X axis.",
               "unit": "degrees",
               "advanced": {
                 "axis": "x",
@@ -171,14 +151,6 @@
                   "options": [
                     "left",
                     "right"
-                  ]
-                },
-                "easing": {
-                  "default": "ease-out",
-                  "options": [
-                    "linear",
-                    "ease-out",
-                    "spring"
                   ]
                 },
                 "range": {
@@ -200,14 +172,6 @@
                   "unit": "percent",
                   "min": 0,
                   "max": 100
-                },
-                "easing": {
-                  "default": "ease-out",
-                  "options": [
-                    "linear",
-                    "ease-out",
-                    "spring"
-                  ]
                 }
               }
             }
@@ -226,14 +190,6 @@
               "modulatable": true,
               "desc": "Audio-driven toggle: swaps background and ink colours in sync with the audio.",
               "advanced": {
-                "easing": {
-                  "default": "ease-out",
-                  "options": [
-                    "linear",
-                    "ease-out",
-                    "spring"
-                  ]
-                },
                 "threshold": {
                   "unit": "percent",
                   "default": 50
@@ -253,14 +209,6 @@
                   "unit": "degrees",
                   "min": -180,
                   "max": 180
-                },
-                "easing": {
-                  "default": "ease-out",
-                  "options": [
-                    "linear",
-                    "ease-out",
-                    "spring"
-                  ]
                 }
               }
             },
@@ -277,14 +225,6 @@
                   "unit": "degrees",
                   "min": -180,
                   "max": 180
-                },
-                "easing": {
-                  "default": "ease-out",
-                  "options": [
-                    "linear",
-                    "ease-out",
-                    "spring"
-                  ]
                 }
               }
             },
@@ -301,14 +241,6 @@
                   "unit": "degrees",
                   "min": -180,
                   "max": 180
-                },
-                "easing": {
-                  "default": "ease-out",
-                  "options": [
-                    "linear",
-                    "ease-out",
-                    "spring"
-                  ]
                 }
               }
             },
@@ -325,14 +257,6 @@
                   "unit": "percent",
                   "min": 0,
                   "max": 100
-                },
-                "easing": {
-                  "default": "ease-out",
-                  "options": [
-                    "linear",
-                    "ease-out",
-                    "spring"
-                  ]
                 }
               }
             },
@@ -349,14 +273,6 @@
                   "unit": "percent",
                   "min": 0,
                   "max": 100
-                },
-                "easing": {
-                  "default": "ease-out",
-                  "options": [
-                    "linear",
-                    "ease-out",
-                    "spring"
-                  ]
                 }
               }
             },
@@ -373,14 +289,6 @@
                   "unit": "percent",
                   "min": 0,
                   "max": 100
-                },
-                "easing": {
-                  "default": "ease-out",
-                  "options": [
-                    "linear",
-                    "ease-out",
-                    "spring"
-                  ]
                 }
               }
             }
@@ -624,14 +532,6 @@
                     "right"
                   ]
                 },
-                "easing": {
-                  "default": "ease-out",
-                  "options": [
-                    "linear",
-                    "ease-out",
-                    "spring"
-                  ]
-                },
                 "edge": {
                   "default": "stop",
                   "options": [
@@ -670,14 +570,6 @@
                     "down"
                   ]
                 },
-                "easing": {
-                  "default": "ease-out",
-                  "options": [
-                    "linear",
-                    "ease-out",
-                    "spring"
-                  ]
-                },
                 "edge": {
                   "default": "stop",
                   "options": [
@@ -713,7 +605,7 @@
         {
           "id": "appearance",
           "label": "Appearance",
-          "desc": "Look of this cell.",
+          "desc": "Look of this cell: opacity, corner radius and padding (cell size via padding).",
           "lv3": [
             {
               "id": "opacity",
@@ -751,13 +643,6 @@
               }
             },
             {
-              "id": "cellScale",
-              "label": "Cell scale",
-              "group": "Appearance",
-              "kind": "number",
-              "desc": "Scale of every cell of the shape, around its own centre."
-            },
-            {
               "id": "padding",
               "label": "Cell padding",
               "group": "Appearance",
@@ -789,5 +674,27 @@
         }
       ]
     }
-  ]
+  ],
+  "inspectorParity": {
+    "scope": "Shape (current) ? Cell (parallel)",
+    "rule": "ReactTo targets only parameters that exist and are manually manipulable in the Inspector for the Shape or Cell context. The ReactTo path must match the Inspector row; if a parameter is missing, add the row or remove the target.",
+    "shape": {
+      "offsetX": "PROMOTED: Organism/InspectorPanelSelect > Transform > Offset X",
+      "offsetY": "PROMOTED: Organism/InspectorPanelSelect > Transform > Offset Y",
+      "scale": "PROMOTED: Organism/InspectorPanelSelect > Transform > Scale",
+      "rotation": "PROMOTED: Organism/InspectorPanelSelect > Transform > Rotation",
+      "opacity": "PROMOTED: Organism/InspectorPanelSelect > Transform > Opacity"
+    },
+    "appearance": "CONNECTED — Invert/Hue in Look, Goop in Grid (context exception), Corner Radius and Resolution Scale in Look.",
+    "solution": "Select Source=Cells promoted with cell selection and per-cell override; Grid Selection=Cells disables glyph refs; Look Invert/Hue study. Tool settings stay outside ReactTo.",
+    "cell": "Cell / Transform|Appearance|Cells mapped in Select Cells: Offset/Scale/Rotation, Opacity/Corner radius/Cell padding, Cell gap/density; per-cell override. Cell size via padding; no cellScale.",
+    "panels": {
+      "Select": "CONNECTED — Source=Shape (Transform) and Source=Cells (Selection + Transform + Appearance + Cells + override) promoted.",
+      "Draw/Erase/Toggle": "OUTSIDE REACTO — tool settings stay in the Inspector; not audio targets. Decision 2026-12-03.",
+      "Look": "CONNECTED — Invert Color + Hue Shift R/G/B promoted in Look; Corners/Pixel resolution exist; Goop in Grid.",
+      "Grid": "CONNECTED — Goop in Grid; Selection=Cells disables glyph references. No Cell gap/density in Grid.",
+      "Export": "NOT MODULABLE — no ReactTo target.",
+      "Pattern": "NOT MODULABLE — library/reference/mapping."
+    }
+  }
 }

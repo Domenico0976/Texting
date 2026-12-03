@@ -1,6 +1,6 @@
 // advanced-panel.tsx — T92: on-demand advanced inspector panel, at most one open.
 import { ADVANCED_PANEL_TITLES, type AdvancedPanelId } from '../lib/advanced-panels'
-import { renderControl, type Control, type ModulatedProp } from '../controls-ui'
+import { renderControl, ModulationDiamond, type Control, type ModulatedProp } from '../controls-ui'
 
 type Props = {
   panelId: AdvancedPanelId
@@ -55,7 +55,7 @@ export default function AdvancedPanel({ panelId, open, controls, values, set, mo
                 <label style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 2 }}>
                   <span>{control.label || control.prop}</span>
                   {modulated?.[control.prop] && (
-                    <span style={badgeStyle}>audio</span>
+                    <ModulationDiamond title={`Modulated by ${modulated?.[control.prop]?.source}`} />
                   )}
                 </label>
                 {renderControl(control, values[control.prop], (value) => set(control.prop, value), modulated?.[control.prop])}
