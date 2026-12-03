@@ -223,9 +223,9 @@
           {
             "prop": "padding",
             "control": "slider",
-            "label": "Cell padding (cells, negative fattens)",
+            "label": "Cell padding (cells, quadrant inset)",
             "default": 0,
-            "min": -0.3,
+            "min": 0,
             "max": 0.3,
             "step": 0.005
           },

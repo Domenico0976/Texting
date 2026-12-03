@@ -31,6 +31,7 @@ type Props = {
   onActivateRow: (id: string) => void
   onPickCells: (enabled: boolean) => void
   onPreviewRange: (id: string, range: [number, number]) => void
+  statusLine?: string
 }
 
 const cell: React.CSSProperties = {
@@ -52,7 +53,7 @@ const targetLabel = (t: string): string => {
   return labels[t] ?? t.replace('cell.', '').replace('grid.', '')
 }
 
-export default function Dock({ engine, rows, onRows, onAdd, debug, selected, activeRowId, onActivateRow, onPickCells, onPreviewRange }: Props) {
+export default function Dock({ engine, rows, onRows, onAdd, debug, selected, activeRowId, onActivateRow, onPickCells, onPreviewRange, statusLine }: Props) {
   const [view, setView] = useState<'Presets' | 'Collapsed'>('Presets')
   const [open, setOpen] = useState<{ kind: PanelKind; id: string } | null>(null)
   const [exportText, setExportText] = useState<string | null>(null)
@@ -101,6 +102,7 @@ export default function Dock({ engine, rows, onRows, onAdd, debug, selected, act
         <button disabled={!ready} onClick={() => (playing ? engine.pause() : engine.play())} style={cell}>{playing ? 'Pause' : 'Play'}</button>
         <span style={{ ...head, color: ready ? '#8ee6a5' : '#fbbf24' }}>{ready ? 'ready' : 'no audio'}</span>
         <span style={{ ...head, opacity: 0.55 }} title="build che gira in questa pagina">build {BUILD_STAMP}</span>
+        {statusLine ? <span style={{ ...head, opacity: 0.55 }} title="valori effettivi che alimentano il campo">{statusLine}</span> : null}
       </div>
 
       {exportText !== null && (

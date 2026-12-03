@@ -7,12 +7,6 @@ const BIG = 10
 /** Build the canonical 3x3 packed-cell field. Input/output coordinates are grid units, y up. */
 export const makeFieldNode = (U: Uniforms, gridMax = 64) => Fn(([c]: any[]) => {
   const g = vec2(U.cols, U.rows)
-  // T122h frame margin (mirror of field.ts, FM=0.1): similarity about the grid
-  // centre — the ink scales by 1/k staying cell-concentric, cell tangencies are
-  // preserved, a ~FM margin opens from the frame. Wrap axes keep k=1.
-  // The boundary clip below stays in display coordinates (uses c, not cw).
-  const kk = mix(vec2(float(1).add(float(0.2).div(U.cols)), float(1).add(float(0.2).div(U.rows))), vec2(1, 1), U.outsideWrap)
-  const cw: any = g.mul(0.5).add(c.sub(g.mul(0.5))).mul(kk)
   const fallbackPrimitive = vec4(clamp(float(1).sub(U.padding.mul(2)), 0, 1.5), U.cornerRadius.mul(2), 0, 0)
   const fallbackJunction = vec4(U.goopStrength, U.goopDecay, U.goopProfile, U.goop)
   const fallbackSurface = vec4(1, U.innerRadius, 0, U.outsideFill)
@@ -33,8 +27,8 @@ export const makeFieldNode = (U: Uniforms, gridMax = 64) => Fn(([c]: any[]) => {
       inside,
     }
   }
-  const ij: any = floor(cw)
-  const q = cw.sub(ij).sub(0.5)
+  const ij: any = floor(c)
+  const q = c.sub(ij).sub(0.5)
   const primitive9: any[] = [], junction9: any[] = [], surface9: any[] = [], inside9: any[] = []
   for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
     const field = at(ij.add(vec2(dx, dy)))
@@ -117,6 +111,7 @@ export const makeFieldNode = (U: Uniforms, gridMax = 64) => Fn(([c]: any[]) => {
     bestF = max(bestF, f)
   }
   const Gall = gSum.div(max(occCount, float(1e-4)))
+  // Bench field everywhere, border included (user verdict: uniform goop).
   const Ff = bestF.add(Gall.mul(sumF.sub(bestF)))
   const gateF = float(1).sub(step(Ff, float(0)))
   distance = min(bestPrimitive, mix(float(BIG), float(1).sub(Ff).mul(0.5), gateF))

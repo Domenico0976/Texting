@@ -4,6 +4,18 @@
 - **Filled cell**: a cell that currently contains ink and can be visually transformed or moved.
 - **Selected cell**: one cell chosen by the user for manual editing or for a Cells binding.
 - **Target behavior**: the documented visual operation and preconditions of a modulation parameter.
+- **Cell primitive**: the appearance geometry created by one filled cell inside its grid quadrant.
+- **Junction**: the bridge or fillet that joins neighboring cell primitives.
+- **Goop**: the sole governor that fuses divided cells into one shape; without it no junction exists.
+- **Corners**: the shape of each single cell; they never break the cell layout.
+- **Inner**: the profile of a junction while goop is on, smooth or sharp; it never creates fusion alone.
+- **Void**: an empty cell whose silhouette sculpts the nearby bridge into an inner corner.
+- **Gola**: the narrowest width of a junction, always inside the cell silhouette.
+- **Cell override**: a per-cell value that replaces a global appearance default.
+- **Scalar field**: the shared distance function that defines ink for both rendering and vector export.
+- **Marching squares**: the contour-extraction method used to turn a scalar field into closed vector paths.
+- **Cell identity**: the stable entity that carries a cell's appearance overrides when it moves on the grid.
+- **Test oracle**: the independent expected result used to decide whether a regression test passes.
 - **Audio preset**: a named configuration that maps an audio reaction to a target parameter.
 - **Preset row**: one saved binding between an audio preset and a target parameter, with its own cells and reactivity.
 - **Active row**: the preset row open for editing; it does not stop the other enabled rows.
@@ -12,3 +24,8 @@
 - **Reaction**: a live signal derived from audio, such as level, kick, bass, or BPM.
 - **Shaped signal**: the reaction after the row's threshold, attack/release, sensitivity, and optional step quantisation.
 - **Runtime frame**: the combined result produced by all enabled preset rows at one instant.
+- **Effective cell frame**: one cell after global defaults, sparse override and audio delta are resolved and clamped.
+- **Packed cell field**: the three RGBA32F nearest textures that carry effective primitives, junctions and surface values into the single scalar-field evaluator.
+- **Kinetic map LUT**: the 64x1 float texture baked from the CPU axis map and sampled by shader and pointer.
+- **Shape-aware pointer**: hit testing against the effective packed primitive, with the warped quadrant as the empty-space fallback.
+- **Metaball study preset**: one selectable glyph plus canonical global/per-cell values used to validate a visual family on the shared field.

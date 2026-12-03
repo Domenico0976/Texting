@@ -6,7 +6,7 @@ export const CELL_PROPERTIES = {
   aspect: { label: 'Aspect', unit: '-1..1', min: -1, max: 1, default: 0, target: 'cell.aspect' },
   rotation: { label: 'Rotation', unit: 'degrees', min: -180, max: 180, default: 0, target: 'cell.rotation' },
   opacity: { label: 'Opacity', unit: '0..1', min: 0, max: 1, default: 1, target: 'cell.opacity' },
-  padding: { label: 'Padding', unit: 'cells', min: -0.3, max: 0.3, default: 0, target: 'cell.padding' },
+  padding: { label: 'Padding', unit: 'cells', min: 0, max: 0.3, default: 0, target: 'cell.padding' },
   innerRadius: { label: 'Inner radius', unit: 'cells', min: 0, max: 0.5, default: 0.5, target: 'cell.innerRadius' },
   goopDiameter: { label: 'Goop diameter', unit: '0..1', min: 0, max: 1, default: 0, target: 'cell.goopDiameter' },
   goopForce: { label: 'Goop force', unit: '0..1', min: 0, max: 1, default: 1, target: 'cell.goopForce' },
@@ -67,7 +67,7 @@ export const resolveCellValues = (
 export const cellGlobalsFromControls = (controls: Record<string, unknown>): GlobalCellDefaults => {
   const globals = defaultCellGlobals()
   globals.roundness = clamp(finite(controls.cornerRadius, 1), 0, 1)
-  globals.padding = clamp(finite(controls.padding, 0), -0.3, 0.3)
+  globals.padding = clamp(finite(controls.padding, 0), 0, 0.3)
   globals.innerRadius = controls.innerCorners === false ? 0 : clamp(finite(controls.innerRadius, 1) * 0.5, 0, 0.5)
   globals.goopForce = clamp(finite(controls.goopStrength, 1), 0, 1)
   globals.goopDecay = clamp(finite(controls.goopDecay, 0.35), 0, 1)
@@ -122,7 +122,7 @@ export const packCellFrames = (cells: readonly EffectiveCell[], stride = 64, tar
     if (!Number.isInteger(cell.x) || !Number.isInteger(cell.y) || cell.x < 0 || cell.y < 0 || cell.x >= width || cell.y >= width) continue
     const o = (cell.y * width + cell.x) * 4
     const size = clamp(finite(cell.size, 1), 0, 1.5)
-    const padding = clamp(finite(cell.padding, 0), -0.3, 0.3)
+    const padding = clamp(finite(cell.padding, 0), 0, 0.3)
     primitive[o] = size <= 0 ? 0 : clamp(size - 2 * padding, 0, 1.5)
     primitive[o + 1] = clamp(finite(cell.roundness, 1), 0, 1)
     primitive[o + 2] = clamp(finite(cell.aspect, 0), -1, 1)

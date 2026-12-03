@@ -248,6 +248,7 @@ function App() {
           onRows={setPresetRows}
           onAddRow={addPresetRow}
           onPreviewRange={previewRange}
+          statusLine={`size ${cellGlobals.size.toFixed(2)} pad ${cellGlobals.padding.toFixed(2)} goop ${cellGlobals.goopDiameter.toFixed(2)} pinch ${cellGlobals.bridgePinch.toFixed(2)} audio ${audioConfig.enabled ? 'on' : 'off'} ovr ${cellOverrides.size}`}
         />
       </div>
       <Parameters

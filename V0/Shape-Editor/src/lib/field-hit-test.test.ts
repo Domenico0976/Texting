@@ -20,10 +20,7 @@ const hit = (packed: ReturnType<typeof fixture>['packed'], globals: ReturnType<t
 
 test('shape-aware hit testing accepts the primitive and rejects nearby empty space', () => {
   const { packed, globals } = fixture({})
-  const centre = hit(packed, globals, 3.5, 3.5)
-  assert.equal(centre?.x, 3)
-  assert.equal(centre?.opacity, 1)
-  assert.ok(Math.abs((centre?.distance ?? 9) + 0.4875) < 1e-9, 'hit depth follows the frame margin')
+  assert.deepEqual(hit(packed, globals, 3.5, 3.5), { x: 3, y: 3, distance: -0.5, opacity: 1 })
   assert.equal(hit(packed, globals, 2.9, 3.5), null)
 })
 

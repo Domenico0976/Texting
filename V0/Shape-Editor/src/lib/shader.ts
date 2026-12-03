@@ -128,6 +128,11 @@ export const buildPicture = (U: Uniforms) => {
     // whole (no halo feet, no notch on the line). The field clip already bounds ink.
     const rectMask = float(1).sub(smoothstep(float(0), aaPx, rectD))
     const emptyMask = float(1).sub(step(0.5, self.r)).mul(rectMask)
+    // No stubs at the frame: guides die one half-width before the edge,
+    // so with `borders` off the rim is clean; the outer frame belongs to `border` alone.
+    const stubGw = U.gridWidth.mul(U.px).mul(0.5)
+    const stubCut = stubGw.add(aaPx)
+    const stubMask = smoothstep(stubCut.sub(aaPx), stubCut.add(aaPx), rectD.negate())
 
     // T96: outside the cell area do not evaluate the clamped edge cell; use the raw cu so the
     // field fallback/boundary returns empty. This is what kept the edge cell bleeding outward.
@@ -151,6 +156,8 @@ export const buildPicture = (U: Uniforms) => {
     const seed = screenCoordinate.xy.add(fract(U.grainTime).mul(61.7))
     const fine = fract(sin(dot(seed, vec2(12.9898, 78.233))).mul(43758.5453)).sub(0.5)
     const paper = U.paper.mul(float(1).add(mottle.mul(U.grain).mul(0.12)).add(fine.mul(U.grainFine).mul(0.25)))
+    // Background off: no sheet — paint void black. (Same rgb the transparent
+    // path would composite to on a dark page; the canvas here is opaque.)
     const col = paper.toVar()
 
     // inscribed circle in empty cells: optional fill, then the ring (drawn after the ink)
@@ -183,8 +190,9 @@ export const buildPicture = (U: Uniforms) => {
     col.assign(mix(col, inkCol, inkMask.mul(opacity)))
 
     // circle ring: line colour in empty cells (but not in a fillet quadrant, where the ink edge takes its
-    // place), paper colour cut into filled cells when asked
-    const circleMask = max(emptyMask.mul(float(1).sub(fillet)), Cf.mul(U.circleInFilled).mul(rectMask)).mul(U.circles)
+    // place), paper colour cut into filled cells when asked. Guide tips die before the frame
+    // (same stubMask as the grid lines) so with `borders` off no guide touches the rim.
+    const circleMask = max(emptyMask.mul(float(1).sub(fillet)), Cf.mul(U.circleInFilled).mul(rectMask)).mul(U.circles).mul(stubMask)
     const ringCol = mix(U.lineColor, paper, Cf.mul(U.circleInFilled))
     col.assign(mix(col, ringCol, ring.mul(circleMask).mul(U.lineOpacity)))
 
@@ -192,12 +200,22 @@ export const buildPicture = (U: Uniforms) => {
     col.assign(mix(col, U.hoverColor, self.g.mul(U.hover).mul(0.5).mul(rectMask)))
     col.assign(mix(col, U.hoverColor, self.b.mul(U.flash).mul(rectMask)))
     // gridlines inside the rect and the border on its edge, over or under the ink
-    const lf = abs(f.sub(0.5))
-    const edgeDist = float(0.5).sub(max(lf.x, lf.y)).mul(cellPx)
+    // gridlines: interior cell borders only — the outer frame belongs to `border`
+    // alone, so the two stay separately adjustable (gridWidth vs borderWidth)
+    // and no thick outer grid ring ever sits over the edge ink.
+    const nix = floor(c.x.add(0.5))
+    const niy = floor(c.y.add(0.5))
+    const interiorX = step(0.5, nix).mul(step(nix, U.cols.sub(0.5)))
+    const interiorY = step(0.5, niy).mul(step(niy, U.rows.sub(0.5)))
+    const vDist = abs(c.x.sub(nix)).mul(cellPx)
+    const hDist = abs(c.y.sub(niy)).mul(cellPx)
     const gw = U.gridWidth.mul(U.px).mul(0.5)
-    const gridLine = float(1).sub(smoothstep(gw.sub(aaPx), gw.add(aaPx), edgeDist)).mul(U.gridOn).mul(step(rectD, 0))
-    const bw = U.borderWidth.mul(U.px).mul(0.5)
-    const border = float(1).sub(smoothstep(bw.sub(aaPx), bw.add(aaPx), abs(rectD))).mul(U.borderOn)
+    const vLine = float(1).sub(smoothstep(gw.sub(aaPx), gw.add(aaPx), vDist)).mul(interiorX)
+    const hLine = float(1).sub(smoothstep(gw.sub(aaPx), gw.add(aaPx), hDist)).mul(interiorY)
+    const gridLineCore = max(vLine, hLine).mul(U.gridOn).mul(step(rectD, 0))
+    const gridLine = gridLineCore.mul(stubMask)
+    const bwOut = U.borderWidth.mul(U.px)
+    const border = smoothstep(aaPx.negate(), aaPx, rectD).mul(float(1).sub(smoothstep(bwOut.sub(aaPx), bwOut.add(aaPx), rectD))).mul(U.borderOn)
     const lines = max(gridLine, border).mul(U.lineOpacity).mul(mix(float(1).sub(inkMask), 1, U.gridOverInk))
     col.assign(mix(col, U.lineColor, lines))
     // debug: heat of the effect radius + contour at half strength (toggled by showField)

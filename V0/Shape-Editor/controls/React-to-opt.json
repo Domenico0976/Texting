@@ -1,8 +1,8 @@
 {
   "name": "React-to-opt",
-  "version": "2.1.0",
+  "version": "2.3.0",
   "depth": 3,
-  "depthRule": "Three levels only: lv1 = element of the selected scene, lv2 = branch, lv3 = the parameter that receives the modulation. Grouping is the 'group' field of each lv3 entry, rendered as a heading inside the lv3 column. Picker columns = Scene | Element | Branch | Parameter.",
+  "depthRule": "Three levels only: lv1 = element of the selected scene, lv2 = branch, lv3 = the parameter that receives the modulation. Grouping is the 'group' field of each lv3 entry, rendered as a heading inside the lv3 column. Picker columns = Element | Branch | Parameter; the scene is context in the header.",
   "membershipRule": "Only entries that CAN be modulated by audio exist here. A property that cannot receive a modulation is not listed at all: it lives exclusively in the panel that owns it (Appearance, Grid, Export). Hiding it removes noise from the picker.",
   "ownershipRule": "This file owns per-element audio modulation only. Scene flow, scene timing and transitions live in Scenes-opt.json.",
   "rules": {
@@ -11,7 +11,7 @@
     "audioEasing": "Every modulated parameter owns its easing (attack, release, curve), set in the panel that owns the parameter.",
     "noiseScope": "Noise is a shape-level field that randomizes the cells. It is not a texture over the shape and does not modify the drawing.",
     "noiseLoop": "Proportional loop on stretch, seamless, responsive to the current columns/rows. One noise per shape.",
-    "cellPicker": "A cell target is picked on the canvas, never from a list.",
+    "cellPicker": "Cells are picked on the canvas, never from a list. Selecting Cell hides the panel and gives the grid focus: a frame, an x top-left, a counter, click to select and ctrl+click to toggle; Enter confirms and returns to ReactTo with the selected group. The foot path shows the selected cells.",
     "effectLevel": "A lv3 entry of kind 'effect' is the effect itself. Its parameters are not a fourth picker level: they open in the effect panel, where each one declares its own modulation slot.",
     "dancingModulation": "Dancing exposes numeric modulation slots for radius (0.5..3 cells), grain (0..1), speed (0.3..1.6) and response (0..1). Scope stays manual because it is categorical. Deltas compose over the base Dancing values and clamp in the same units.",
     "advancedParams": "A moving parameter owns advanced settings with no audio inside: its value as a percentage (first element, live with the sound), the range of the movement in cells before stop or loop, group or whole-shape scope, direction on its own axis, and stop | loop | pingpong at the edge. Timing comes from the audio; there is no duration. The Range panel has a Preview control that auditions the selected range on the shape; it does not create audio or change the saved range.",
@@ -41,70 +41,348 @@
               "label": "Offset X",
               "group": "Transform",
               "kind": "number",
-              "desc": "Horizontal position of the shape in the scene."
+              "desc": "Moves the whole shape horizontally by n cells; the cell displacement and the shape appearance are preserved during the movement.",
+              "unit": "cells",
+              "advanced": {
+                "motion": {
+                  "default": "fade",
+                  "options": [
+                    "fade",
+                    "fade+scale",
+                    "whole"
+                  ]
+                },
+                "direction": {
+                  "default": "right",
+                  "options": [
+                    "left",
+                    "right"
+                  ]
+                },
+                "easing": {
+                  "default": "ease-out",
+                  "options": [
+                    "linear",
+                    "ease-out",
+                    "spring"
+                  ]
+                },
+                "edge": {
+                  "default": "stop",
+                  "options": [
+                    "stop",
+                    "loop",
+                    "pingpong"
+                  ]
+                },
+                "range": {
+                  "unit": "cells",
+                  "derivedFrom": "grid",
+                  "min": 0
+                }
+              }
             },
             {
               "id": "offsetY",
               "label": "Offset Y",
               "group": "Transform",
               "kind": "number",
-              "desc": "Vertical position of the shape in the scene."
+              "desc": "Moves the whole shape vertically by n cells; the cell displacement and the shape appearance are preserved during the movement.",
+              "unit": "cells",
+              "advanced": {
+                "motion": {
+                  "default": "fade",
+                  "options": [
+                    "fade",
+                    "fade+scale",
+                    "whole"
+                  ]
+                },
+                "direction": {
+                  "default": "down",
+                  "options": [
+                    "up",
+                    "down"
+                  ]
+                },
+                "easing": {
+                  "default": "ease-out",
+                  "options": [
+                    "linear",
+                    "ease-out",
+                    "spring"
+                  ]
+                },
+                "edge": {
+                  "default": "stop",
+                  "options": [
+                    "stop",
+                    "loop",
+                    "pingpong"
+                  ]
+                },
+                "range": {
+                  "unit": "cells",
+                  "derivedFrom": "grid",
+                  "min": 0
+                }
+              }
             },
             {
               "id": "scale",
               "label": "Scale",
               "group": "Transform",
               "kind": "number",
-              "desc": "Uniform scale of the shape."
+              "desc": "Random scaling of the cells using the cell-size modulation system already in the dev; keeps the ratio of the other quadrants and the neighbours respond correctly. Proportional or independent width/height, not a Dancing-style cell movement.",
+              "unit": "percent",
+              "advanced": {
+                "mode": {
+                  "default": "proportional",
+                  "options": [
+                    "proportional",
+                    "independent"
+                  ]
+                },
+                "range": {
+                  "unit": "percent",
+                  "min": 0
+                },
+                "easing": {
+                  "default": "ease-out",
+                  "options": [
+                    "linear",
+                    "ease-out",
+                    "spring"
+                  ]
+                }
+              }
             },
             {
               "id": "rotation",
               "label": "Rotation",
               "group": "Transform",
               "kind": "number",
-              "desc": "Rotation of the shape around its centre."
+              "desc": "Rotates the shape left or right, keeping the whole shape within its size; rotation is locked on the X axis.",
+              "unit": "degrees",
+              "advanced": {
+                "axis": "x",
+                "direction": {
+                  "default": "right",
+                  "options": [
+                    "left",
+                    "right"
+                  ]
+                },
+                "easing": {
+                  "default": "ease-out",
+                  "options": [
+                    "linear",
+                    "ease-out",
+                    "spring"
+                  ]
+                },
+                "range": {
+                  "unit": "degrees",
+                  "min": -180,
+                  "max": 180
+                }
+              }
             },
             {
               "id": "opacity",
               "label": "Opacity",
               "group": "Transform",
               "kind": "number",
-              "desc": "Opacity of the whole shape."
+              "desc": "Opacity of the whole shape.",
+              "unit": "percent",
+              "advanced": {
+                "range": {
+                  "unit": "percent",
+                  "min": 0,
+                  "max": 100
+                },
+                "easing": {
+                  "default": "ease-out",
+                  "options": [
+                    "linear",
+                    "ease-out",
+                    "spring"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "id": "appearance",
+          "label": "Appearance",
+          "desc": "Look and effects of the whole shape. Parameters here modulate the complete shape, not a single cell.",
+          "lv3": [
+            {
+              "id": "invertColor",
+              "label": "Invert Color",
+              "group": "Color",
+              "kind": "boolean",
+              "modulatable": true,
+              "desc": "Audio-driven toggle: swaps background and ink colours in sync with the audio.",
+              "advanced": {
+                "easing": {
+                  "default": "ease-out",
+                  "options": [
+                    "linear",
+                    "ease-out",
+                    "spring"
+                  ]
+                },
+                "threshold": {
+                  "unit": "percent",
+                  "default": 50
+                }
+              }
             },
             {
-              "id": "cellScale",
-              "label": "Cell scale",
-              "group": "Appearance",
+              "id": "hueShiftR",
+              "label": "Hue Shift R",
+              "group": "Color",
               "kind": "number",
-              "desc": "Scale of every cell of the shape, around its own centre."
+              "modulatable": true,
+              "desc": "Whole-shape hue shift on the red channel.",
+              "unit": "degrees",
+              "advanced": {
+                "range": {
+                  "unit": "degrees",
+                  "min": -180,
+                  "max": 180
+                },
+                "easing": {
+                  "default": "ease-out",
+                  "options": [
+                    "linear",
+                    "ease-out",
+                    "spring"
+                  ]
+                }
+              }
+            },
+            {
+              "id": "hueShiftG",
+              "label": "Hue Shift G",
+              "group": "Color",
+              "kind": "number",
+              "modulatable": true,
+              "desc": "Whole-shape hue shift on the green channel.",
+              "unit": "degrees",
+              "advanced": {
+                "range": {
+                  "unit": "degrees",
+                  "min": -180,
+                  "max": 180
+                },
+                "easing": {
+                  "default": "ease-out",
+                  "options": [
+                    "linear",
+                    "ease-out",
+                    "spring"
+                  ]
+                }
+              }
+            },
+            {
+              "id": "hueShiftB",
+              "label": "Hue Shift B",
+              "group": "Color",
+              "kind": "number",
+              "modulatable": true,
+              "desc": "Whole-shape hue shift on the blue channel.",
+              "unit": "degrees",
+              "advanced": {
+                "range": {
+                  "unit": "degrees",
+                  "min": -180,
+                  "max": 180
+                },
+                "easing": {
+                  "default": "ease-out",
+                  "options": [
+                    "linear",
+                    "ease-out",
+                    "spring"
+                  ]
+                }
+              }
+            },
+            {
+              "id": "goopForce",
+              "label": "Goop Force",
+              "group": "Effects",
+              "kind": "number",
+              "modulatable": true,
+              "desc": "Audio modulation of the goop force across the whole shape.",
+              "unit": "percent",
+              "advanced": {
+                "range": {
+                  "unit": "percent",
+                  "min": 0,
+                  "max": 100
+                },
+                "easing": {
+                  "default": "ease-out",
+                  "options": [
+                    "linear",
+                    "ease-out",
+                    "spring"
+                  ]
+                }
+              }
             },
             {
               "id": "cornerRadius",
-              "label": "Corner radius",
-              "group": "Appearance",
+              "label": "Corner Radius",
+              "group": "Geometry",
               "kind": "number",
-              "desc": "Corner radius of the cells. Keeps the merge between neighbours."
+              "modulatable": true,
+              "desc": "Audio modulation of the global corner radius of every cell.",
+              "unit": "percent",
+              "advanced": {
+                "range": {
+                  "unit": "percent",
+                  "min": 0,
+                  "max": 100
+                },
+                "easing": {
+                  "default": "ease-out",
+                  "options": [
+                    "linear",
+                    "ease-out",
+                    "spring"
+                  ]
+                }
+              }
             },
             {
-              "id": "padding",
-              "label": "Cell padding",
-              "group": "Appearance",
+              "id": "resolutionScale",
+              "label": "Resolution Scale",
+              "group": "Rendering",
               "kind": "number",
-              "desc": "Space around each cell inside the shape."
-            },
-            {
-              "id": "cellGap",
-              "label": "Cell gap",
-              "group": "Cells",
-              "kind": "number",
-              "desc": "Gap between adjacent cells."
-            },
-            {
-              "id": "cellDensity",
-              "label": "Cell density",
-              "group": "Cells",
-              "kind": "number",
-              "desc": "How many cells of the shape stay filled."
+              "modulatable": true,
+              "desc": "Audio modulation of the shape resolution scale.",
+              "unit": "percent",
+              "advanced": {
+                "range": {
+                  "unit": "percent",
+                  "min": 0,
+                  "max": 100
+                },
+                "easing": {
+                  "default": "ease-out",
+                  "options": [
+                    "linear",
+                    "ease-out",
+                    "spring"
+                  ]
+                }
+              }
             }
           ]
         },
@@ -315,55 +593,6 @@
       ]
     },
     {
-      "id": "group",
-      "label": "Group",
-      "desc": "A group of layers of the selected scene. No Effects in this version.",
-      "lv2": [
-        {
-          "id": "parameters",
-          "label": "Parameters",
-          "desc": "Numeric properties of the group.",
-          "lv3": [
-            {
-              "id": "offsetX",
-              "label": "Offset X",
-              "group": "Transform",
-              "kind": "number",
-              "desc": "Horizontal position of the group."
-            },
-            {
-              "id": "offsetY",
-              "label": "Offset Y",
-              "group": "Transform",
-              "kind": "number",
-              "desc": "Vertical position of the group."
-            },
-            {
-              "id": "scale",
-              "label": "Scale",
-              "group": "Transform",
-              "kind": "number",
-              "desc": "Scale of the group."
-            },
-            {
-              "id": "rotation",
-              "label": "Rotation",
-              "group": "Transform",
-              "kind": "number",
-              "desc": "Rotation of the group."
-            },
-            {
-              "id": "opacity",
-              "label": "Opacity",
-              "group": "Transform",
-              "kind": "number",
-              "desc": "Opacity of the whole group."
-            }
-          ]
-        }
-      ]
-    },
-    {
       "id": "cell",
       "label": "Cell",
       "desc": "A single cell of a shape, picked on the canvas.",
@@ -520,6 +749,41 @@
                   "min": 0
                 }
               }
+            },
+            {
+              "id": "cellScale",
+              "label": "Cell scale",
+              "group": "Appearance",
+              "kind": "number",
+              "desc": "Scale of every cell of the shape, around its own centre."
+            },
+            {
+              "id": "padding",
+              "label": "Cell padding",
+              "group": "Appearance",
+              "kind": "number",
+              "desc": "Space around each cell inside the shape."
+            }
+          ]
+        },
+        {
+          "id": "cells",
+          "label": "Cells",
+          "desc": "Layout of the cells inside the shape.",
+          "lv3": [
+            {
+              "id": "cellGap",
+              "label": "Cell gap",
+              "group": "Cells",
+              "kind": "number",
+              "desc": "Gap between adjacent cells."
+            },
+            {
+              "id": "cellDensity",
+              "label": "Cell density",
+              "group": "Cells",
+              "kind": "number",
+              "desc": "How many cells of the shape stay filled."
             }
           ]
         }

@@ -45,17 +45,43 @@ test('a 64x1 kinetic LUT is identity at rest and matches mapAxis at its texel ce
   for (const k of [0, 1, 15, 31, 63]) {
     const x = k + 0.5, y = 63 - k + 0.5
     const sampled = sampleKineticMap(map, 64, 64, x, y)
-    assert.ok(Math.abs(sampled.x - x) < 1e-6)
-    assert.ok(Math.abs(sampled.y - y) < 1e-6)
+    assert.ok(Math.abs(sampled.x - x) < 1e-5)
+    assert.ok(Math.abs(sampled.y - y) < 1e-5)
+  }
+  // Edge-exact LUT: the frame maps exactly by construction (no half-texel
+  // inset, no frozen band), so ink, grid lines and the hard clip share it.
+  for (const n of [5, 64]) {
+    updateKineticMap(map, n, n, rest)
+    assert.deepEqual(sampleKineticMap(map, n, n, 0, 0), { x: 0, y: 0 })
+    const far = sampleKineticMap(map, n, n, n, n)
+    assert.ok(Math.abs(far.x - n) < 1e-2 && Math.abs(far.y - n) < 1e-2, `far edge ~${n}`)
+    const near = sampleKineticMap(map, n, n, 0.01, 0.01)
+    assert.ok(near.x > 0 && near.x < 0.05 && near.y > 0 && near.y < 0.05, 'no frozen band at the rim')
   }
 
   const warped = field({ shapeAmt: 0.9, roamSeed: 3, roamPhase: 1.2, shapePhase: 0.4 })
   updateKineticMap(map, 64, 64, warped)
-  for (const k of [0, 1, 15, 31, 63]) {
-    const x = k + 0.5, y = 63 - k + 0.5
+  // Nodes (x = k/63*64) hit stored texels exactly; off-node points interpolate
+  // smoothly (bounded below).
+  // Nodes (x = k/63*64) hit stored texels: exact edges, smooth inside.
+  // mapAxis itself is only defined on [0, n): the far edge is n by construction.
+  for (const k of [1, 15, 31, 62]) {
+    const x = (k / 63) * 64, y = ((63 - k) / 63) * 64
     const sampled = sampleKineticMap(map, 64, 64, x, y)
     assert.ok(Math.abs(sampled.x - mapAxis(x, 64, amountCol, 0, warped)) < 1e-5)
     assert.ok(Math.abs(sampled.y - mapAxis(y, 64, amountRow, 37.3, warped)) < 1e-5)
+  }
+  assert.deepEqual(sampleKineticMap(map, 64, 64, 0, 0), { x: 0, y: 0 })
+  assert.deepEqual(sampleKineticMap(map, 64, 64, 64, 64), { x: 64, y: 64 })
+  // Off-node the 64-texel LUT interpolates: lock monotonicity and bounds
+  // (the properties renderer and pointer rely on), not analytic identity.
+  let px = -1, py = -1
+  for (let i = 0; i <= 128; i++) {
+    const x = (i / 128) * 64, y = (i / 128) * 64
+    const s = sampleKineticMap(map, 64, 64, x, y)
+    assert.ok(s.x >= px - 1e-9 && s.x <= 64 + 1e-9, `monotone x at ${x}`)
+    assert.ok(s.y >= py - 1e-9 && s.y <= 64 + 1e-9, `monotone y at ${y}`)
+    px = s.x; py = s.y
   }
 })
 

@@ -128,9 +128,12 @@ export const contoursToSvg = (contours: readonly Contour[], options: SvgOptions)
   const sy = Number.isFinite(options.scaleY) ? options.scaleY! : 1
   const ox = Number.isFinite(options.offsetX) ? options.offsetX! : 0
   const oy = Number.isFinite(options.offsetY) ? options.offsetY! : 0
-  const paths = contours.filter((contour) => contour.closed && contour.points.length >= 3).map((contour) => {
-    const d = contour.points.map((point, index) => `${index === 0 ? 'M' : 'L'} ${n(ox + point.x * sx)} ${n(oy + point.y * sy)}`).join(' ') + ' Z'
-    return `<path d="${d}"/>`
-  }).join('')
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n(options.width)} ${n(options.height)}"><g fill="${color}" fill-rule="evenodd">${paths}</g></svg>`
+  // ONE path with all loops as subpaths: evenodd cuts holes only within a
+  // single path element — sibling <path> elements always union (independent
+  // fills composited with source-over), so separate paths can never punch
+  // holes. Parity handles arbitrary nesting (donut, island-in-hole, ...).
+  const d = contours.filter((contour) => contour.closed && contour.points.length >= 3).map((contour) => {
+    return contour.points.map((point, index) => `${index === 0 ? 'M' : 'L'} ${n(ox + point.x * sx)} ${n(oy + point.y * sy)}`).join(' ') + ' Z'
+  }).join(' ')
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n(options.width)} ${n(options.height)}"><g fill="${color}" fill-rule="evenodd"><path d="${d}"/></g></svg>`
 }

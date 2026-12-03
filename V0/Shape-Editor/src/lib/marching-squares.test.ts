@@ -19,14 +19,22 @@ test('contours have deterministic clockwise orientation in SVG coordinates', () 
   }
 })
 
-test('SVG serialization emits closed paths, even-odd fill and the requested viewBox', () => {
+test('SVG serialization emits one path with every loop as a subpath, even-odd fill and the requested viewBox', () => {
   const loops = marchingSquares(field(3, 2, (x, y) => x === 1 && y === 0))
   const svg = contoursToSvg(loops, { width: 3, height: 2, color: '#123456' })
   assert.ok(svg.includes('viewBox="0 0 3 2"'))
   assert.ok(svg.includes('fill-rule="evenodd"'))
   assert.ok(svg.includes('fill="#123456"'))
   assert.ok(svg.includes('Z'))
-  assert.equal((svg.match(/<path/g) ?? []).length, loops.length)
+  assert.equal((svg.match(/<path/g) ?? []).length, 1)
+})
+
+test('holes and islands share one path so evenodd parity cuts them', () => {
+  const loops = marchingSquares(field(3, 3, (x, y) => !(x === 1 && y === 1)))
+  assert.equal(loops.length, 2)
+  const svg = contoursToSvg(loops, { width: 3, height: 3 })
+  assert.equal((svg.match(/<path/g) ?? []).length, 1)
+  assert.equal(svg.match(/M /g)?.length, 2)
 })
 
 test('saddle cases resolve from the centre value', () => {

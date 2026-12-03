@@ -4,7 +4,11 @@ Modular grid glyph tool in Three.js TSL on WebGPU.
 
 ## Run locally
 
+The app lives in `V0/Shape-Editor/` (versioned folder; `V0/_frozen-*` is the
+untracked frozen reference — do not touch it):
+
 ```bash
+cd V0/Shape-Editor
 npm install
 npm run dev
 ```
@@ -47,11 +51,17 @@ The rail exposes ten voices. MIDI and Automation are visible but marked `not wir
 
 ## Verify
 
+From `V0/Shape-Editor/`:
+
 ```bash
 npm run typecheck
 npm test
 npm run build
 ```
+
+The build stamp (`vite.config.ts` → `__BUILD_ID__`, shown in the audio dock)
+tells which code a running page executes. After any shader change do a full
+page reload: HMR does not recompile WebGPU programs.
 
 ## Components
 

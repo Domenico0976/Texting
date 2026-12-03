@@ -48,15 +48,6 @@ type PackedCell = GoopCell & {
 export const samplePackedCellField = (input: FieldSampleInput): FieldSample => {
   const cols = Math.max(1, Math.floor(input.cols)), rows = Math.max(1, Math.floor(input.rows))
   const stride = Math.max(1, Math.round(Math.sqrt(input.packed.primitive.length / 4)))
-  // T122h frame margin: nessuna tangente col bordo. Similarità centrata sulla
-  // griglia (k>1 campiona un intorno allargato): l'inchiostro scala di 1/k
-  // restando concentrico per cella — le tangenze tra celle restano intatte,
-  // dal frame si apre un margine ~m. Solo assi non wrappati.
-  const FM = 0.1
-  const kx = input.wrapX ? 1 : 1 + 2 * FM / cols
-  const ky = input.wrapY ? 1 : 1 + 2 * FM / rows
-  const tx = cols / 2 + (input.x - cols / 2) * kx
-  const ty = rows / 2 + (input.y - rows / 2) * ky
   const g = input.globals
   const fallback: PackedCell = {
     x: 0, y: 0,
@@ -82,8 +73,8 @@ export const samplePackedCellField = (input: FieldSampleInput): FieldSample => {
     }
   }
 
-  const ix = Math.floor(tx), iy = Math.floor(ty)
-  const qx = tx - ix - 0.5, qy = ty - iy - 0.5
+  const ix = Math.floor(input.x), iy = Math.floor(input.y)
+  const qx = input.x - ix - 0.5, qy = input.y - iy - 0.5
 
   // T98: the junction is bounded by the cell silhouette. The cell's inscribed radius
   // (after size/padding/aspect/rotation) is the hard cap for every goop reach.
@@ -159,14 +150,16 @@ export const samplePackedCellField = (input: FieldSampleInput): FieldSample => {
       if (f > best) best = f;
     }
     const G = gSum / filled.length;
+    // Bench field everywhere, border included: the fusion reaches the frame
+    // exactly like inside (user verdict: uniform goop, clean flat contacts).
     const F = best + G * (sum - best);
     // Union SDF stays the floor: the field only ADDS ink, never carves it.
     if (F > 0) distance = Math.min(distance, (1 - F) * 0.5);
   }
 
   // T122r contenimento: la griglia e` il limite dell'effetto, tutto resta dentro.
-  // Il clip rigido taglia lo spill oltre il frame; i contatti piatti dove la
-  // fusione arriva al bordo sono la conseguenza onesta del contenimento.
+  // La fusione arriva al frame come dentro (goop uniforme per verdetto utente):
+  // dove fonde, il contatto e` un piatto nero e netto contenuto dal clip.
   if (!input.wrapX && !input.wrapY) {
     // T95: the grid is a hard clip; the outer rounding comes from the cells, never from the border.
     const radius = 0

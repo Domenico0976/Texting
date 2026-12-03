@@ -148,7 +148,7 @@ test('validation checks Dancing ranges against the effect parameter span', () =>
 })
 
 test('shape properties expose real inspector spans, not cell fallbacks', () => {
-  assert.deepEqual(PROPERTY_SPAN['shape.padding'], [-0.3, 0.3])
+  assert.deepEqual(PROPERTY_SPAN['shape.padding'], [0, 0.3])
   assert.deepEqual(PROPERTY_SPAN['shape.cornerRadius'], [0, 0.5])
   assert.deepEqual(PROPERTY_SPAN['shape.innerRadius'], [0, 0.5])
   assert.deepEqual(PROPERTY_SPAN['shape.goopHeight'], [0, 1])

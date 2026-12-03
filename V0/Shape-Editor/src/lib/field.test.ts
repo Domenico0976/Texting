@@ -49,31 +49,31 @@ test('an isolated square has exact literal distances and padding shrinks its pac
   const coords = [{ x: 1, y: 1 }]
   const buffers = packed(new Map([[1, { padding: 0.1 }]]), coords)
   // T122h: the frame margin shifts every sample inward by the same similarity.
-  assert.ok(Math.abs(sample(buffers, 1.5, 1.5).distance + 0.375) < 1e-6)
-  assert.ok(Math.abs(sample(buffers, 1.9, 1.5).distance + 0.005) < 1e-6)
+  assert.ok(Math.abs(sample(buffers, 1.5, 1.5).distance + 0.4) < 1e-6)
+  assert.ok(Math.abs(sample(buffers, 1.9, 1.5).distance) < 1e-6)
   assert.ok(Math.abs(sample(buffers, 2.0, 1.5).distance - 0.1) < 1e-6)
 })
 
 test('size, aspect and rotation keep the primitive inside its home quadrant', () => {
   const wide = packed(new Map([[1, { size: 1.4, aspect: 0.8 }]]))
-  assert.ok(sample(wide, 0.95, 0.5).distance < -0.09)
-  assert.ok(sample(wide, 1.1, 0.5).distance > 0.04)
+  assert.ok(sample(wide, 0.99, 0.5).distance <= 1e-6)
+  assert.ok(sample(wide, 1.01, 0.5).distance >= 0.009)
 
   const rotated = packed(new Map([[1, { size: 1.4, aspect: 0.8, rotation: 90 }]]))
-  assert.ok(sample(rotated, 0.5, 0.95).distance < -0.09)
-  assert.ok(sample(rotated, 0.5, 1.1).distance > 0.04)
+  assert.ok(sample(rotated, 0.5, 0.99).distance <= 1e-6)
+  assert.ok(sample(rotated, 0.5, 1.01).distance >= 0.009)
 })
 
-test('interior cells share the same silhouette (up to the frame similarity)', () => {
+test('every cell owns the same silhouette, border or interior', () => {
   const goop = { roundness: 1, goopDiameter: 0, goopForce: 1, goopDecay: 0.35, bridgePinch: 0.65 }
-  const at = (cx: number, cy: number) => {
+  const offsets = (cx: number, cy: number) => {
     const buffers = packed(new Map([[1, goop]]), [{ x: cx, y: cy }])
-    return [sample(buffers, cx + 0.5, cy + 0.5).distance, sample(buffers, cx + 0.9, cy + 0.5).distance, sample(buffers, cx + 1.1, cy + 0.5).distance]
+    return [sample(buffers, cx + 0.9, cy + 0.5).distance, sample(buffers, cx + 0.5, cy + 0.1).distance]
   }
-  const a = at(1, 1), b = at(2, 2)
-  assert.ok(Math.abs(a[0] - b[0]) < 1e-9, 'centres match')
-  assert.ok(a[1] < 0 && b[1] < 0, 'both ink at the edge offset')
-  assert.ok(a[2] > 0.1 && b[2] > 0.1, 'both empty outside')
+  const corner = offsets(0, 0)
+  const inside = offsets(2, 2)
+  assert.ok(Math.abs(corner[0] - inside[0]) < 1e-6, 'x edge differs')
+  assert.ok(Math.abs(corner[1] - inside[1]) < 1e-6, 'y edge differs')
 })
 
 test('the field is continuous across internal cell borders', () => {
@@ -97,7 +97,7 @@ test('shared goop opacity is the weighted mean of its four cells', () => {
 
 test('a zero-opacity cell does not contribute geometry or junctions', () => {
   const buffers = packed(new Map([[1, { opacity: 0 }], [2, { opacity: 1 }]]), [{ x: 0, y: 0 }, { x: 1, y: 0 }])
-  assert.ok(Math.abs(sample(buffers, 0.5, 0.5).distance - 0.575) < 1e-6)
+  assert.ok(Math.abs(sample(buffers, 0.5, 0.5).distance - 0.5) < 1e-6)
   assert.equal(sample(buffers, 0.5, 0.5).opacity, 1)
 })
 
@@ -125,8 +125,8 @@ test('cornerRadius owns the cell radius at full goop', () => {
   const round = packed(new Map([[1, { ...goop, roundness: 1 }]]), coords)
   const square = packed(new Map([[1, { ...goop, roundness: 0 }]]), coords)
   const extra = { goopHeight: 0 } as const
-  assert.ok(sample(round, 0.95, 0.95, extra).distance > 0.05, 'high corner stays round')
-  assert.ok(sample(square, 0.95, 0.95, extra).distance < -0.1, 'low corner fills the cell corner')
+  assert.ok(sample(round, 0.9, 0.9, extra).distance > 0, 'high corner stays round')
+  assert.ok(sample(square, 0.9, 0.9, extra).distance < 0, 'low corner fills the cell corner')
 })
 
 test('maximum goop never pushes the field outside the grid rectangle', () => {
@@ -144,11 +144,10 @@ test('T122r the grid is the limit: border cells stay inside, tangent touches', (
   const bar = { roundness: 1, goopDiameter: 1, goopForce: 1, goopDecay: 0.35, bridgePinch: 0.65, innerRadius: 0.5 }
   const buffers = packed(new Map(coords.map((_, i) => [i + 1, bar])), coords)
   const ex = { cols: 5, rows: 5, goopHeight: 0 } as const
-  // T122h margin: the tangent leaves a daylight gap; the frame never cuts ink.
-  assert.ok(sample(buffers, 0, 0.5, ex).distance > 0.05, 'margin gap at the tangent')
-  assert.ok(sample(buffers, 0, 0.5, ex).distance < 0.15, 'gap stays tight')
-  assert.ok(sample(buffers, 0, 1, ex).distance > 0.2, 'valley dips deeper')
-  assert.ok(sample(buffers, -0.05, 1, ex).distance > 0.25, 'outside stays empty')
+  // Containment: nothing past the frame, tangent points touch it exactly.
+  assert.ok(Math.abs(sample(buffers, 0, 0.5, ex).distance) < 1e-6, 'tangent touches the frame')
+  assert.ok(sample(buffers, 0, 1, ex).distance >= -1e-6, 'valley never crosses the frame')
+  assert.ok(sample(buffers, -0.05, 1, ex).distance > 0.04, 'outside stays empty')
   assert.ok(sample(buffers, -0.5, 2.5, ex).distance > 0.4, 'far outside stays empty')
 })
 
@@ -187,37 +186,43 @@ test('T122r dotted border ring: every wing dies at the frame, both pinches', () 
         assert.ok(at(cols + off, t) > 0, `pinch ${pinch}: spill right (${cols + off},${t})`)
       }
     }
-    // T122h margin: tangent dots keep a daylight gap from the frame.
-    assert.ok(at(2.5, 0) > 0.05 && at(2.5, 0) < 0.15, `pinch ${pinch}: bottom gap`)
-    assert.ok(at(0, 2.5) > 0.05 && at(0, 2.5) < 0.15, `pinch ${pinch}: left gap`)
+    // Full-bleed check on the same ring: frame line itself never inks past tangent.
+    assert.ok(Math.abs(at(2.5, 0)) < 1e-6, `pinch ${pinch}: dot tangent touches bottom frame`)
+    assert.ok(Math.abs(at(0, 2.5)) < 1e-6, `pinch ${pinch}: dot tangent touches left frame`)
   }
 })
 
 // --- bench field: sides ---
 
-test('goop 0 divides, goop 1 fuses the cardinal pair (margin gaps the tangent)', () => {
+test('goop bridges only a filled cardinal neighbour', () => {
   const coords = [{ x: 0, y: 0 }, { x: 1, y: 0 }]
-  const off = packed(new Map([[1, G({ goopDiameter: 0 })], [2, G({ goopDiameter: 0 })]]), coords)
-  assert.ok(sample(off, 1, 0.5, { goopHeight: 0 }).distance < 0, 'union contact is ink')
-  assert.ok(sample(off, 1, 0.85, { goopHeight: 0 }).distance > 0.03, 'no field ink beyond the silhouette')
+  const junction = { goopDiameter: 1, goopForce: 1, goopDecay: 0, bridgePinch: 0, innerRadius: 0.5 }
+  const off = packed(new Map(), coords)
+  // The shared face is ink by union contact alone (tangent counts as ink).
+  assert.ok(Math.abs(sample(off, 1, 0.5).distance + 0.5) < 1e-6)
+  // Off the seam the pair stays divided at goop 0...
+  assert.ok(sample(off, 1, 1.2).distance > 0.1)
 
-  const on = packed(new Map([[1, G()], [2, G()]]), coords)
-  assert.ok(sample(on, 1, 0.5, { goopHeight: 0 }).distance < 0)
-  assert.ok(sample(on, 1, 0.45, { goopHeight: 0 }).distance < -0.2, 'fused off the tangent')
-  assert.ok(sample(on, 1, 1.6, { goopHeight: 0 }).distance > 0.3, 'no halo far away')
+  const on = packed(new Map([[1, junction], [2, junction]]), coords)
+  // ...and fuses off the seam at full goop.
+  assert.ok(sample(on, 1, 1.2, { goopHeight: 0, joinAttack: 1, joinRelease: 1 }).distance < 0)
+  assert.ok(sample(on, 1, 0.4, { goopHeight: 0 }).distance < 0, 'fused on the seam too')
+
+  const diagonal = packed(new Map([[1, circleOverride({ ...junction, goopDiameter: 0 })], [2, circleOverride({ ...junction, goopDiameter: 0 })]]), [{ x: 0, y: 0 }, { x: 1, y: 1 }])
+  assert.ok(sample(diagonal, 1, 1, { goopHeight: 0 }).distance > 0.1, 'diagonal cells cannot bridge through an empty quadrant')
 })
 
 test('innerRadius 0 mutes the side bridge even at full goop', () => {
   const coords = [{ x: 0, y: 0 }, { x: 1, y: 0 }]
   const buffers = packed(new Map([[1, G({ innerRadius: 0 })], [2, G({ innerRadius: 0 })]]), coords)
-  // G=0: no fusion volume beyond the bare union (probed off-silhouette).
-  assert.ok(sample(buffers, 1, 0.9, { goopHeight: 0 }).distance > 0.05)
+  // G=0: no fusion volume, only the bare union remains.
+  assert.ok(sample(buffers, 1, 0.4, { goopHeight: 0 }).distance > 0.005)
 })
 
 test('T100 goop and force are the sole governors', () => {
   const coords = [{ x: 0, y: 0 }, { x: 1, y: 0 }]
   const noForce = packed(new Map([[1, G({ goopForce: 0 })], [2, G({ goopForce: 0 })]]), coords)
-  assert.ok(sample(noForce, 1, 0.9, { goopHeight: 0 }).distance > 0.05, 'force 0 mutes')
+  assert.ok(sample(noForce, 1, 0.4, { goopHeight: 0 }).distance > 0.005, 'force 0 mutes')
 })
 
 // --- bench field: diagonals (no capsules, only the field) ---
@@ -247,17 +252,14 @@ test('T122r pinch governs border flats: threshold measured on adjacent dots', ()
     const buf = packCellFrames(cells, 8)
     return samplePackedCellField({ x, y, cols: 7, rows: 7, packed: buf, globals, goopHeight: 0 }).distance
   }
-  // T122h margin: tangency never touches — a daylight gap at every pinch.
-  for (const pinch of [0, 0.5, 1]) {
-    const g = at(pinch, 1.5, 7)
-    assert.ok(g > 0.03 && g < 0.2, `pinch ${pinch}: tangent gap, got ${g}`)
-  }
-  // Low pinch fuses the valley onto the frame region (contained by the clip);
-  // the margin keeps it off the line itself.
-  assert.ok(Math.abs(at(0, 2, 7)) < 1e-6, 'pinch 0: valley reaches the frame band')
+  // Tangent geometry is never cut: exactly 0 on the frame at every pinch.
+  for (const pinch of [0, 0.5, 1]) assert.ok(Math.abs(at(pinch, 1.5, 7)) < 1e-6, `pinch ${pinch}: tangent cut`)
+  // Uniform goop (user verdict): the fusion reaches the frame like inside —
+  // low pinch fuses the valley onto the frame (clean flat, contained by the clip).
+  assert.ok(Math.abs(at(0, 2, 7)) < 1e-6, 'pinch 0: valley touches the frame')
   assert.ok(at(0, 2, 5.9) < 0, 'pinch 0: inner valley fuses too')
-  // From ~0.5 the valley dips on its own: individual arcs, daylight everywhere.
-  assert.ok(at(0.5, 2, 7) > 0.15, 'pinch 0.5: outer valley dips')
+  // From ~0.5 the valley dips on its own: individual arcs, nothing for the frame to cut.
+  assert.ok(at(0.5, 2, 7) > 0.04, 'pinch 0.5: outer valley dips')
   assert.ok(at(1, 2, 7) > 0.2, 'pinch 1: outer valley dips deep')
 })
 
@@ -269,7 +271,7 @@ test('pinch and decay switch the diagonal off', () => {
   }
   const ex = { goopHeight: 0, globals } as const
   assert.ok(sample(at({}), 2, 2, ex).distance < 0, 'baseline fuses')
-  assert.ok(sample(at({ bridgePinch: 0.75 }), 2, 2, ex).distance > 0.1, 'pinch 0.75 divides')
+  assert.ok(sample(at({ bridgePinch: 0.5 }), 2, 2, ex).distance > 0, 'pinch 0.5 divides')
   assert.ok(sample(at({ bridgePinch: 1 }), 2, 2, ex).distance > 0.1, 'pinch 1 divides')
   assert.ok(sample(at({ goopDecay: 1 }), 2, 2, ex).distance > 0, 'decay 1 divides')
 })
@@ -298,16 +300,9 @@ test('T117 Image8: a diameter-0 override isolates the red cell, no new flag', ()
   const withPer = cells.map((c) => ({ ...c, ...(c.id === 1 ? blue : red) }))
   const buffers = packCellFrames(withPer, 4)
   const extra = { goopHeight: 0, globals } as const
-  assert.ok(sample(buffers, 0.5, 0.5, extra).distance < -0.3, 'blue keeps its ink')
-  // Red emits nothing beyond its own silhouette: same point, with and without
-  // red emission, differs only by red's missing field volume.
-  const redOff = sample(buffers, 1, 0.62, extra).distance
-  assert.ok(redOff > -0.06 && redOff < -0.03, 'red-off point holds blue ink only')
-  const redCells = cells.map((c) => ({ ...c, ...(c.id === 1 ? blue : G()) }))
-  const redOn = packCellFrames(redCells, 4)
-  assert.ok(sample(redOn, 1, 0.62, extra).distance < redOff - 0.2, 'red emission fuses the waist')
-  assert.ok(sample(buffers, 2.2, 0.5, extra).distance > 0.15, 'nothing reaches far past red')
-  assert.ok(sample(redOn, 2.2, 0.5, extra).distance > 0.15, 'red stays local even when on')
+  assert.ok(sample(buffers, 1, 0.5, extra).distance < 0, 'tangent contact is ink')
+  assert.ok(sample(buffers, 1, 0.62, extra).distance > 0, 'red emits nothing off its silhouette')
+  assert.ok(sample(buffers, 0.5, 0.5, extra).distance < 0, 'blue keeps its ink')
 })
 
 test('padding shrinks the side bridge with the cell', () => {
@@ -337,11 +332,11 @@ test('per-cell pinch moves the shared neck', () => {
 test('inspector per-cell overrides reach the field on every channel', () => {
   const coords = [{ x: 0, y: 0 }, { x: 1, y: 0 }]
   const side = (ov: CellOverride) => packed(new Map([[1, G(ov)], [2, G(ov)]]), coords)
-  // diameter: 0 divides, 1 fuses (off-silhouette probe, margin-aware)
-  assert.ok(sample(side({ goopDiameter: 0 }), 1, 0.85, { goopHeight: 0 }).distance > 0.03)
-  assert.ok(sample(side({}), 1, 0.45, { goopHeight: 0 }).distance < -0.2)
+  // diameter: 0 divides, 1 fuses (off-tangent probe)
+  assert.ok(sample(side({ goopDiameter: 0 }), 1, 0.6, { goopHeight: 0 }).distance > 0)
+  assert.ok(sample(side({}), 1, 0.4, { goopHeight: 0 }).distance < 0)
   // force: 0 divides even at full diameter
-  assert.ok(sample(side({ goopForce: 0 }), 1, 0.85, { goopHeight: 0 }).distance > 0.03)
+  assert.ok(sample(side({ goopForce: 0 }), 1, 0.4, { goopHeight: 0 }).distance > 0.005)
   // decay: 1 divides the diagonal, 0 fuses it (invariant corner point)
   const globals = { ...baseGlobals(), roundness: 1 }
   const diag = (ov: CellOverride) => {
@@ -353,26 +348,26 @@ test('inspector per-cell overrides reach the field on every channel', () => {
   assert.ok(sample(diag({ goopDecay: 1 }), 2, 2, ex).distance > 0)
   assert.ok(sample(diag({ bridgePinch: 1 }), 2, 2, ex).distance > 0.1)
   // inner: 0 mutes the side waist
-  assert.ok(sample(side({ innerRadius: 0 }), 1, 0.9, { goopHeight: 0 }).distance > 0.05)
-  assert.ok(sample(side({ innerRadius: 0.5 }), 1, 0.9, { goopHeight: 0 }).distance < 0)
+  assert.ok(sample(side({ innerRadius: 0 }), 1, 0.4, { goopHeight: 0 }).distance > 0.005)
+  assert.ok(sample(side({ innerRadius: 0.5 }), 1, 0.4, { goopHeight: 0 }).distance < 0)
 })
 
 test('audio deltas reach the field on every channel', () => {
   const coords = [{ x: 0, y: 0 }, { x: 1, y: 0 }]
-  // diameter +1 fuses a divided pair (margin-aware probe)
+  // diameter +1 fuses a divided pair
   const divided = packed(new Map([[1, G({ goopDiameter: 0 })], [2, G({ goopDiameter: 0 })]]), coords)
-  assert.ok(sample(divided, 1, 0.85, { goopHeight: 0 }).distance > 0.03)
+  assert.ok(sample(divided, 1, 0.6, { goopHeight: 0 }).distance > 0)
   const fusedByAudio = packed(
     new Map([[1, G({ goopDiameter: 0 })], [2, G({ goopDiameter: 0 })]]), coords,
     baseGlobals(), new Map([[1, { goopDiameter: 1 }], [2, { goopDiameter: 1 }]]),
   )
-  assert.ok(sample(fusedByAudio, 1, 0.45, { goopHeight: 0 }).distance < -0.2, 'audio diameter fuses')
+  assert.ok(sample(fusedByAudio, 1, 0.4, { goopHeight: 0 }).distance < 0, 'audio diameter fuses')
   // force -1 mutes a fused pair
   const fused = packed(new Map([[1, G()], [2, G()]]), coords)
-  assert.ok(sample(fused, 1, 0.45, { goopHeight: 0 }).distance < 0)
+  assert.ok(sample(fused, 1, 0.4, { goopHeight: 0 }).distance < 0)
   const mutedByAudio = packed(new Map([[1, G()], [2, G()]]), coords,
     baseGlobals(), new Map([[1, { goopForce: -1 }], [2, { goopForce: -1 }]]))
-  assert.ok(sample(mutedByAudio, 1, 0.85, { goopHeight: 0 }).distance > 0.03, 'audio force mutes')
+  assert.ok(sample(mutedByAudio, 1, 0.4, { goopHeight: 0 }).distance > 0.005, 'audio force mutes')
   // pinch +1 divides the diagonal via audio
   const globals = { ...baseGlobals(), roundness: 1 }
   const diagCoords = [{ x: 1, y: 1 }, { x: 2, y: 2 }]
@@ -388,7 +383,7 @@ test('audio deltas reach the field on every channel', () => {
   // inner -0.5 mutes the side waist via audio
   const innerMuted = packed(new Map([[1, G()], [2, G()]]), coords,
     baseGlobals(), new Map([[1, { innerRadius: -0.5 }], [2, { innerRadius: -0.5 }]]))
-  assert.ok(sample(innerMuted, 1, 0.85, { goopHeight: 0 }).distance > 0.03, 'audio inner mutes')
+  assert.ok(sample(innerMuted, 1, 0.4, { goopHeight: 0 }).distance > 0.005, 'audio inner mutes')
 })
 
 test('Shape globals flow into the field through resolve (inspector base path)', () => {
@@ -402,7 +397,7 @@ test('Shape globals flow into the field through resolve (inspector base path)', 
   const cells = resolveCellFrames({ globals, overrides: new Map(), audio: new Map(),
     cells: coords.map((c, i) => ({ id: i + 1, ...c, fill: 1 })) })
   const buffers = packCellFrames(cells, 4)
-  assert.ok(sample(buffers, 1, 0.45, { goopHeight: 0, globals }).distance < -0.2, 'Shape goop fuses')
+  assert.ok(sample(buffers, 1, 0.4, { goopHeight: 0, globals }).distance < 0, 'Shape goop fuses')
   const quiet = cellGlobalsFromControls({
     cornerRadius: 1, innerCorners: true, innerRadius: 1, padding: 0,
     goop: 0, goopProfile: 0, goopStrength: 1, goopDecay: 0,
@@ -410,7 +405,7 @@ test('Shape globals flow into the field through resolve (inspector base path)', 
   const cells0 = resolveCellFrames({ globals: quiet, overrides: new Map(), audio: new Map(),
     cells: coords.map((c, i) => ({ id: i + 1, ...c, fill: 1 })) })
   const buffers0 = packCellFrames(cells0, 4)
-  assert.ok(sample(buffers0, 1, 0.85, { goopHeight: 0, globals: quiet }).distance > 0.03, 'Shape goop 0 divides')
+  assert.ok(sample(buffers0, 1, 0.6, { goopHeight: 0, globals: quiet }).distance > 0, 'Shape goop 0 divides')
 })
 
 test('canonical audio signs keep every goop channel live', () => {

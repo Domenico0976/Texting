@@ -9,6 +9,8 @@ node_modules/
 # excluded, or git would never descend to evaluate the exception below.)
 V0/*
 !V0/Shape-Editor/
+output/
+v0-bench/
 
 # design artifacts, not part of the tool
 disegno/
@@ -17,7 +19,7 @@ disegno/
 # Uncomment to stop shipping builds in the repo.
 # dist/
 
-# local probe/screenshot/svg artifacts (playwright runs, grid renders)
+# local probe/screenshot/svg artifacts (grid renders)
 output/
 
 # local env and OS/editor noise

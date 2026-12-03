@@ -70,7 +70,7 @@ export const PROPERTY_SPAN: Record<PropertyPath, [number, number]> = {
   // T75: whole-shape size feeds the kinetic grid (U.shapeAmt), not a cell property
   'shape.size': [0, 1],
   // T77: existing shape/inspector knobs. Radii are cell units (0..0.5); padding follows the inspector.
-  'shape.padding': [-0.3, 0.3],
+  'shape.padding': [0, 0.3],
   'shape.cornerRadius': [0, 0.5],
   'shape.innerRadius': [0, 0.5],
   'shape.goopHeight': [0, 1],

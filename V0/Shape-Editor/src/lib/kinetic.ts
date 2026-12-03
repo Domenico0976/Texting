@@ -68,8 +68,7 @@ const jit = (k: number, salt: number, f: KineticField) =>
   1 + f.scatter * (fract(Math.sin(k + salt + f.roamSeed * 13.7) * 12.9898) * 43758.5453 - 0.5)
 
 /** x (grid coordinate, 0..n) -> warped cell coordinate, bounded to the 64-cell renderer. */
-export const mapAxis = (x: number, n: number, amountAt: (k: number, f: KineticField) => number, salt: number, f: KineticField): number => {
-  const count = Math.max(1, Math.min(64, Math.floor(Number.isFinite(n) ? n : 1)))
+export const mapAxis = (x: number, n: number, amountAt: (k: number, f: KineticField) => number, salt: number, f: KineticField): number => {  const count = Math.max(1, Math.min(64, Math.floor(Number.isFinite(n) ? n : 1)))
   const A: number[] = []
   for (let k = 0; k < 64; k++) {
     const value = amountAt(k, f) * jit(k, salt, f)
@@ -100,22 +99,24 @@ export const createKineticMap = (size = 64): KineticMap => {
   return { data: new Float32Array(count * 4), size: count }
 }
 
-/** Bake the 64-axis map once per frame so the fragment shader only samples two floats. */
+/** Bake the 64-axis map once per frame so the fragment shader only samples two floats.
+ * Edge-inclusive LUT: texel i stores F(i/(size-1)), so the frame samples exactly
+ * (no half-texel inset, no frozen band at the rim — ink tangents stay crisp). */
 export const updateKineticMap = (map: KineticMap, cols: number, rows: number, f: KineticField): void => {
   const n = Math.max(1, Math.min(64, Math.floor(cols))), m = Math.max(1, Math.min(64, Math.floor(rows)))
   for (let k = 0; k < map.size; k++) {
-    const u = (k + 0.5) / map.size
+    const u = map.size > 1 ? k / (map.size - 1) : 0
     const o = k * 4
-    map.data[o] = mapAxis(u * n, n, amountCol, 0, f) / n
-    map.data[o + 1] = mapAxis(u * m, m, amountRow, 37.3, f) / m
+    map.data[o] = (u <= 0 ? 0 : u >= 1 ? n : mapAxis(Math.min(u * n, n - 1e-4), n, amountCol, 0, f)) / n
+    map.data[o + 1] = (u <= 0 ? 0 : u >= 1 ? m : mapAxis(Math.min(u * m, m - 1e-4), m, amountRow, 37.3, f)) / m
     map.data[o + 2] = 0; map.data[o + 3] = 1
   }
 }
 
 export const sampleKineticMap = (map: KineticMap, cols: number, rows: number, x: number, y: number): { x: number; y: number } => {
   const sample = (value: number, extent: number, channel: number) => {
-    const u = Math.max(0, Math.min(0.999999, value / Math.max(1, extent)))
-    const tex = u * map.size - 0.5
+    const u = Math.max(0, Math.min(1, value / Math.max(1, extent)))
+    const tex = u * (Math.max(1, map.size) - 1)
     const i0 = Math.max(0, Math.min(map.size - 1, Math.floor(tex)))
     const i1 = Math.min(map.size - 1, i0 + 1)
     const t = Math.max(0, Math.min(1, tex - i0))

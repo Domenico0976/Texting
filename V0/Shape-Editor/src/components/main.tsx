@@ -87,7 +87,7 @@ type RenderProps = Required<Omit<Props, 'audioEngine' | 'audioConfig' | 'presetR
 const DEFAULTS: RenderProps = {
   glyph: 'reference', columns: 5, rows: 5, presetScale: true, randomDensity: 0.45, seed: 7, outside: 'empty', fillSpeed: 10,
   cornerRadius: 1, innerCorners: true, innerRadius: 1, padding: 0, breathe: 0, breatheRate: 0.25, cycle: false, cyclePeriod: 4, cycleStagger: 0.5,
-  gridlines: true, gridWidth: 1.2, border: true, borderWidth: 1.6, lineFollowsInk: true, lineColor: '#2c2c2c', lineOpacity: 0.9, gridOverInk: false,
+  gridlines: true, gridWidth: 1.2, border: false, borderWidth: 1.6, lineFollowsInk: true, lineColor: '#2c2c2c', lineOpacity: 0.9, gridOverInk: false,
   circles: true, circleStroke: 1.8, circleScale: 1, circleFill: 0, circleFillColor: '#ffffff', circleInFilled: false,
   look: 'custom', inkColor: '#202020', paperColor: '#e8e5e8', invert: false, grain: 0.35, grainScale: 1.5, grainFine: 0.15, inkGrain: 0.08, grainAnimate: false,
   effect: 'none', effectColor: '#000000', effectOpacity: 0.5, effectSize: 24, shadowX: 6, shadowY: -6,
@@ -320,7 +320,7 @@ export default function Quoin(raw: Props) {
           const contours = marchingSquares({ width: size, height: size, data: distances })
           const svg = contoursToSvg(contours, {
             width: U.cols.value, height: U.rows.value,
-            scaleX: U.cols.value / size, scaleY: U.rows.value / size,
+            scaleX: U.cols.value / size, scaleY: -U.rows.value / size, offsetY: U.rows.value,
             color: `#${U.ink.value.getHexString()}`,
           })
           target.dispose(); geometry.dispose(); exportMaterial.dispose()
@@ -933,7 +933,7 @@ export default function Quoin(raw: Props) {
         goopDecayDelta = Math.min(1, Math.max(-1, goopDecayDelta))
         joinAttackDelta = Math.min(1, Math.max(-1, joinAttackDelta))
         joinReleaseDelta = Math.min(1, Math.max(-1, joinReleaseDelta))
-        shapePadDelta = Math.min(0.3, Math.max(-0.3, shapePadDelta))
+        shapePadDelta = Math.min(0.3, Math.max(0, shapePadDelta))
         shapeRadiusDelta = Math.min(0.5, Math.max(-0.5, shapeRadiusDelta))
         shapeInnerDelta = Math.min(0.5, Math.max(-0.5, shapeInnerDelta))
         // shape SDF comes from the inspector (Controls -> Glyph); the modulation adds to it
@@ -964,7 +964,7 @@ export default function Quoin(raw: Props) {
         U.cornerRadius.value = Math.min(0.5, Math.max(0, U.cornerRadius.value - shapeRadiusDelta))
         U.innerRadius.value = Math.min(0.5, Math.max(0, U.innerRadius.value - shapeInnerDelta))
         ease(U.padding, p.padding, k)
-        U.padding.value = Math.min(0.3, Math.max(-0.3, U.padding.value + shapePadDelta))
+        U.padding.value = Math.min(0.3, Math.max(0, U.padding.value + shapePadDelta))
 
         const metaballStyle = metaballStyleForGlyph(p.glyph)
         const globals: GlobalCellDefaults = {
@@ -1066,7 +1066,7 @@ export default function Quoin(raw: Props) {
     }
   }, [])
 
-  // HUD colour follows the paper unless forced
+  // HUD colour follows the paper unless forced (light text on the void when the background is off)
   const p = { ...props, ...LOOKS[props.look] }
   const paperHex = p.invert ? p.inkColor : p.paperColor
   const bg = new THREE.Color(paperHex)

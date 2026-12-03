@@ -15,6 +15,7 @@ type Props = {
   onRows: (rows: PresetRow[]) => void
   onAddRow: () => string
   onPreviewRange: (id: string, range: [number, number]) => void
+  statusLine?: string
 }
 
 export default function Timeline(props: Props) {
@@ -31,6 +32,7 @@ export default function Timeline(props: Props) {
         onActivateRow={props.onActivateRow}
         onPickCells={props.onPickCells}
         onPreviewRange={props.onPreviewRange}
+        statusLine={props.statusLine}
       />
     </section>
   )
