@@ -48,6 +48,21 @@ const stepFor = (min: number, max: number): number => {
   return 1
 }
 
+/** T135: shape target -> control prop. `shape.size` has no control and stays out
+(dead row cut in T134): a bound shape.size modulation has nowhere to display. */
+export const SHAPE_CONTROL_OF_TARGET: Record<string, string> = {
+  'shape.goop': 'goop',
+  'shape.goopDecay': 'goopDecay',
+  'shape.goopHeight': 'goopHeight',
+  'shape.goopProfile': 'goopProfile',
+  'shape.goopStrength': 'goopStrength',
+  'shape.joinAttack': 'joinAttack',
+  'shape.joinRelease': 'joinRelease',
+  'shape.padding': 'padding',
+  'shape.cornerRadius': 'cornerRadius',
+  'shape.innerRadius': 'innerRadius',
+}
+
 export const cellInspectorRows = (
   ids: readonly number[],
   globals: GlobalCellDefaults,

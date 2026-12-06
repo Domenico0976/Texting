@@ -80,10 +80,11 @@ type Props = {
   shapeSelected?: boolean
   debugRing?: boolean
   onCellSelect?: (cell: CellCoord | null) => void
+  onHoverCell?: (cell: CellCoord | null) => void
   onGroupMove?: (cells: CellCoord[]) => void
   onAudioDebug?: (debug: CellAudioDebug) => void
 }
-type RenderProps = Required<Omit<Props, 'audioEngine' | 'audioConfig' | 'presetRows' | 'activeRowId' | 'onRowCellsMove' | 'selectedCell' | 'selectedCells' | 'identitySelectedCells' | 'onSelectedCellIds' | 'onPruneCellOverrides' | 'cellOverrides' | 'fieldProbe' | 'onFieldDebug' | 'svgExportRef' | 'selectionEpoch' | 'shapeSelected' | 'debugRing' | 'onCellSelect' | 'onGroupMove' | 'onAudioDebug'>>
+type RenderProps = Required<Omit<Props, 'audioEngine' | 'audioConfig' | 'presetRows' | 'activeRowId' | 'onRowCellsMove' | 'selectedCell' | 'selectedCells' | 'identitySelectedCells' | 'onSelectedCellIds' | 'onPruneCellOverrides' | 'cellOverrides' | 'fieldProbe' | 'onFieldDebug' | 'svgExportRef' | 'selectionEpoch' | 'shapeSelected' | 'debugRing' | 'onCellSelect' | 'onHoverCell' | 'onGroupMove' | 'onAudioDebug'>>
 const DEFAULTS: RenderProps = {
   glyph: 'reference', columns: 5, rows: 5, presetScale: true, randomDensity: 0.45, seed: 7, outside: 'empty', fillSpeed: 10,
   cornerRadius: 1, innerCorners: true, innerRadius: 1, padding: 0, breathe: 0, breatheRate: 0.25, cycle: false, cyclePeriod: 4, cycleStagger: 0.5,
@@ -121,6 +122,8 @@ export default function Quoin(raw: Props) {
   const host = useRef<HTMLDivElement>(null)
   const live = useRef(props)
   live.current = props
+  // T135: last hovered cell reported to the host (dedupe: one call per cell change).
+  const lastHover = useRef<string>('__init__')
   const selectedRef = useRef<CellCoord | null>(props.selectedCell ?? null)
   selectedRef.current = props.selectedCell ?? null
   const debugCb = useRef(props.onAudioDebug)
@@ -419,6 +422,11 @@ export default function Quoin(raw: Props) {
         const inGrid = pt.inside && cx >= 0 && cy >= 0 && cx < cols && cy < rows
         const hoverCell = pointerCell(cx, cy)
         const hx = hoverCell.x, hy = hoverCell.y
+        const hoverKey = inGrid ? `${hx}:${hy}` : ''
+        if (hoverKey !== lastHover.current) {
+          lastHover.current = hoverKey
+          live.current.onHoverCell?.(inGrid ? { x: hx, y: hy } : null)
+        }
         // every press since the last frame (even ones already released): decide the action from the cell
         // under the press itself, paint it, then continue from there to wherever the pointer is now
         const pressed = presses.length > 0

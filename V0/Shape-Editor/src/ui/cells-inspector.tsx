@@ -2,20 +2,39 @@
 // T131: without selection the tab shows the Shape base read-only (same rows, no placeholder);
 // with selection each overridden row shows its Shape base for comparison.
 import { CELL_PROPERTY_GROUPS, cellBaseRows, cellInspectorRows, type CellPropertyGroup } from '../lib/cell-inspector'
-import type { CellOverride, GlobalCellDefaults } from '../lib/cell-field'
+import type { CellOverride, GlobalCellDefaults, CellPropertyName } from '../lib/cell-field'
 import type { CellOverrideStore } from '../lib/cell-overrides'
+import type { CellCoord } from '../lib/audio'
+import { ModulationDiamond, type ModulatedProp } from '../controls-ui'
+import { baseFromLive, liveValue } from '../lib/modulated-row'
 
 type Props = {
   ids: readonly number[]
   globals: GlobalCellDefaults
   overrides: CellOverrideStore
   onPatch: (ids: readonly number[], patch: CellOverride) => void
+  /** T135: per-cell live deltas keyed `${x}:${y}|cell.<prop>`, summed like the engine. */
+  cellLive?: Map<string, ModulatedProp>
+  selectedCoords?: readonly CellCoord[]
+  hoveredCoord?: CellCoord | null
 }
 
-export default function CellsInspector({ ids, globals, overrides, onPatch }: Props) {
+export default function CellsInspector({ ids, globals, overrides, onPatch, cellLive, selectedCoords = [], hoveredCoord = null }: Props) {
   const valid = [...new Set(ids.filter((id) => Number.isInteger(id) && id > 0))]
   const base = valid.length === 0
   const rows = base ? cellBaseRows(globals) : cellInspectorRows(valid, globals, overrides)
+  // T135: reference cell = hovered if inside the selection, else first selected coord.
+  const coords = base ? [] : [...selectedCoords]
+  const refCoord = (!base && hoveredCoord && coords.some((c) => c.x === hoveredCoord.x && c.y === hoveredCoord.y))
+    ? hoveredCoord : coords[0] ?? null
+  const liveOf = (property: CellPropertyName): ModulatedProp | undefined => {
+    if (base || !refCoord || !cellLive) return undefined
+    return cellLive.get(`${refCoord.x}:${refCoord.y}|cell.${property}`)
+  }
+  const boundOf = (property: CellPropertyName): boolean => {
+    if (base || !cellLive || !coords.length) return false
+    return coords.some((c) => cellLive.has(`${c.x}:${c.y}|cell.${property}`))
+  }
   const groupOverridden = (group: CellPropertyGroup) =>
     !base && CELL_PROPERTY_GROUPS[group].some((property) => rows.find((row) => row.property === property)?.overridden)
   const resetGroup = (group: CellPropertyGroup) => {
@@ -43,9 +62,18 @@ export default function CellsInspector({ ids, globals, overrides, onPatch }: Pro
           </button>
         ))}
       </div>
-      {rows.map((row) => (
+      {rows.map((row) => {
+        const live = liveOf(row.property)
+        const bound = boundOf(row.property)
+        const shown = live && !base ? liveValue(row.value, live.delta, row.min, row.max) : row.value
+        const setShown = (n: number) => {
+          if (live && !base) onPatch(valid, { [row.property]: baseFromLive(n, live.delta, row.min, row.max) })
+          else onPatch(valid, { [row.property]: n })
+        }
+        return (
         <div key={row.property} data-property={row.property}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {!base && bound && <ModulationDiamond title={live ? `Modulated by ${live.source}` : 'Modulated'} />}
             <span style={{ flex: 1 }}>{row.label}</span>
             {row.mixed && <span style={{ color: '#fbbf24', fontSize: 10 }}>mixed</span>}
             <span style={{ color: row.overridden ? '#c9b8ff' : '#777', fontSize: 10 }}>{row.overridden ? 'override' : base ? 'shape' : 'inherited'}</span>
@@ -62,14 +90,15 @@ export default function CellsInspector({ ids, globals, overrides, onPatch }: Pro
             min={row.min}
             max={row.max}
             step={row.step}
-            value={row.value}
+            value={shown}
             disabled={base}
-            onChange={(event) => onPatch(valid, { [row.property]: Number(event.target.value) })}
+            onChange={(event) => setShown(Number(event.target.value))}
             style={{ width: '100%', opacity: base ? 0.6 : 1 }}
           />
           <div style={{ color: '#666', fontSize: 10 }}>{row.unit}</div>
         </div>
-      ))}
+        )
+      })}
     </div>
   )
 }

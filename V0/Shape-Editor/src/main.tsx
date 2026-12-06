@@ -13,6 +13,7 @@ import { makePresetRow, toggleRowCell, type PresetRow } from './lib/preset-row'
 import ToolPanel from './ui/tool-panel'
 import { cellGlobalsFromControls, type CellOverride } from './lib/cell-field'
 import { applyCellPatch } from './lib/cell-inspector'
+import { buildCellLive, buildModulatedMap } from './lib/modulated-feed'
 import { pruneOverrides } from './lib/cell-overrides'
 import { METABALL_PRESETS, metaballStyleForGlyph } from './lib/metaball-presets'
 import rawSchema from '../controls/main.json'
@@ -63,6 +64,8 @@ function App() {
   const [shapeSelected, setShapeSelected] = useState(false)
   const [cells, setCells] = useState<CellCoord[]>([])
   const [selectedCellIds, setSelectedCellIds] = useState<number[]>([])
+  // T135: hovered cell reported by the canvas; the Cells inspector follows it (fallback: first selected).
+  const [hoveredCell, setHoveredCell] = useState<CellCoord | null>(null)
   const [cellOverrides, setCellOverrides] = useState<Map<number, CellOverride>>(new Map())
   const cellGlobals = useMemo(() => {
     const globals = cellGlobalsFromControls(values)
@@ -129,17 +132,13 @@ function App() {
     }))
   }
   const [audioDebug, setAudioDebug] = useState<CellAudioDebug | null>(null)
-  // T60/T88: only show a ghost on a row whose value the engine actually modulates. `cell.padding`
+  // T60/T88: only show a row whose value the engine actually modulates. `cell.padding`
   // changes the effective packed primitive for the picked cells, not the global `padding` slider.
-  const modulated = useMemo(() => {
-    const out: Record<string, { delta: number; source: string }> = {}
-    for (const m of audioDebug?.modulations ?? []) {
-      if (!m.applied || !m.delta) continue
-      const prop = m.target === 'grid.lineWidth' ? 'gridWidth' : null
-      if (prop) out[prop] = { delta: m.delta, source: m.source }
-    }
-    return out
-  }, [audioDebug])
+  // T135: every applied target maps to its control (shape.* via table, grid.lineWidth legacy).
+  // shape.size has no control and stays out (dead row cut in T134).
+  const modulated = useMemo(() => buildModulatedMap(audioDebug?.modulations), [audioDebug])
+  // T135: per-cell live deltas keyed `${x}:${y}|cell.<prop>`, summed like the engine does.
+  const cellLive = useMemo(() => buildCellLive(audioDebug?.modulations), [audioDebug])
   useEffect(() => () => audioRef.current?.stop(), [])
 
   // Cell picking: the canvas already reports the cell under a press when tool === 'select';
@@ -226,6 +225,7 @@ function App() {
               })
             }}
             onGroupMove={(moved: CellCoord[]) => { setSelectedCell(moved[0] ?? null); setCells(moved) }}
+            onHoverCell={setHoveredCell}
             onAudioDebug={setAudioDebug}
           />
         </div>
@@ -264,6 +264,10 @@ function App() {
         cellGlobals={cellGlobals}
         cellOverrides={cellOverrides}
         onCellPatch={(ids, patch) => setCellOverrides((store) => applyCellPatch(store, ids, patch))}
+        cellLive={cellLive}
+        selectedCoords={rowPickMode && activePresetRow?.scope === 'cells' ? activePresetRow.cells : cells}
+        hoveredCoord={hoveredCell}
+        onExportSvg={exportSvg}
         shapeSelected={shapeSelected}
         onScope={setScope}
         onClearSelection={clearSelection}

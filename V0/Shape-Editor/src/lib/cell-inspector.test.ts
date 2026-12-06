@@ -8,6 +8,7 @@ import {
   cellInspectorRows,
   resetCellGroup,
   resetCellProperties,
+  SHAPE_CONTROL_OF_TARGET,
 } from './cell-inspector.ts'
 import { CELL_PROPERTY_NAMES, defaultCellGlobals, type CellOverride } from './cell-field.ts'
 
@@ -137,4 +138,11 @@ test('reset with an empty selection or unknown ids returns an immutable copy', (
   const unknown = resetCellProperties(store, [99], ['size'])
   assert.deepEqual([...unknown], [...store])
   assert.notEqual(unknown, store)
+})
+
+test('shape target to control mapping covers every writable shape target', () => {
+  assert.equal(SHAPE_CONTROL_OF_TARGET['shape.goop'], 'goop')
+  assert.equal(SHAPE_CONTROL_OF_TARGET['shape.goopStrength'], 'goopStrength')
+  assert.equal(SHAPE_CONTROL_OF_TARGET['shape.innerRadius'], 'innerRadius')
+  assert.equal(SHAPE_CONTROL_OF_TARGET['shape.size'], undefined)
 })
