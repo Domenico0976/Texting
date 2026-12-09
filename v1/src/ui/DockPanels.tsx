@@ -3,9 +3,6 @@
 // - FrequencyPanel 320x239: Head (title + close) / Plot 320x94 (band, bars,
 //   chip, axis) / Divider / Bands (Low/Mid/High) / Footer (Feeds + Reset).
 //   No description under the header; no low/high sliders.
-// - RangePanel 300x235: Head (title + ValueChip + close) / Travel (track,
-//   span, handles, Preview) / Divider / Note / Footer (Feeds + Reset).
-//   No description under the header; the handles ARE the controls.
 // - ReactivityPanel: split view — Head (Reactivity / preset + calibration +
 //   close) / Content (Rail 168 preset list + Sections 344 cards Band,
 //   Response, Force, Pulse) / Footer (enabled + reset). Source selection is
@@ -13,14 +10,15 @@
 // - AdvancedPanel: target-only — Head (Advanced + target chip + close) /
 //   target settings (ceiling/range + motion/direction/edge for movement
 //   targets). No line params (band/range live in Frequency/Range).
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { PRESET_COPY } from '../canvas/lib/preset-copy'
 import type { Modulation } from '../canvas/lib/modulation'
 import { Button, IconButton } from './Button'
 import { Checkbox, Segmented, Slider } from './Controls'
-import { Divider, Text } from './atoms'
+import { Badge, Divider, Text } from './atoms'
 import { ValueInput } from './ValueInput'
-import { DEFAULT_REACTIVITY, type PresetRow, type RowReactivity } from '../canvas/lib/preset-row'
+import { DEFAULT_REACTIVITY, depthSpanFor, rowTarget, type PresetRow, type RowReactivity } from '../canvas/lib/preset-row'
+import { BPM_DIVISIONS, DIVISION_BEATS, PULSE_PRESETS, type BpmDivision, type PulsePreset, type RowAnalysis, type SnapMode } from '../canvas/lib/analysis'
 import { AdvancedTargetPanel, type LinkKey, type LinkState, type ModPatch } from './AdvancedTarget'
 
 export type { LinkKey, LinkState }
@@ -36,11 +34,6 @@ const fmtHz = (hz: number): string => {
     return `${Number(k.toFixed(k >= 10 ? 0 : 1))}k`
   }
   return `${v}`
-}
-
-const fmtRange = (v: number): string => {
-  const r = Math.round(v * 100) / 100
-  return `${r}`
 }
 
 function cssVar(name: string, fallback: string) {
@@ -112,86 +105,6 @@ function BandPreview({ lo, hi, peaks, sampleRate }: { lo: number; hi: number; pe
           ctx.fillRect(x, h - bh, Math.max(1, w / n), bh)
         }
         ctx.globalAlpha = 1
-      }}
-    />
-  )
-}
-
-function EnvelopePreview({ attack, release, threshold }: { attack: number; release: number; threshold: number }) {
-  return (
-    <Preview
-      height={56}
-      label="Response envelope preview"
-      draw={(ctx, w, h) => {
-        const accent = cssVar('--selection-solid', '#8b5cf6')
-        const fg = cssVar('--muted-fg', '#71717a')
-        const pad = 6
-        const yOf = (v: number) => h - pad - v * (h - pad * 2)
-        ctx.strokeStyle = fg
-        ctx.globalAlpha = 0.7
-        ctx.setLineDash([4, 3])
-        ctx.beginPath()
-        ctx.moveTo(0, yOf(threshold))
-        ctx.lineTo(w, yOf(threshold))
-        ctx.stroke()
-        ctx.setLineDash([])
-        const tauA = 0.02 + attack * 1.2
-        const tauR = 0.02 + release * 1.2
-        ctx.strokeStyle = accent
-        ctx.lineWidth = 2
-        ctx.beginPath()
-        let level = 0
-        for (let x = 0; x <= w; x += 1) {
-          const t = x / w
-          const target = t < 0.45 ? 1 : 0
-          const tau = target > level ? tauA : tauR
-          level += (target - level) * (1 - Math.exp(-(1 / 60) / (tau / 3)))
-          const y = yOf(level)
-          if (x === 0) ctx.moveTo(x, y)
-          else ctx.lineTo(x, y)
-        }
-        ctx.stroke()
-        ctx.globalAlpha = 1
-      }}
-    />
-  )
-}
-
-function ForcePreview({ force }: { force: number }) {
-  return (
-    <Preview
-      height={56}
-      label="Force curve preview"
-      draw={(ctx, w, h) => {
-        const accent = cssVar('--selection-solid', '#8b5cf6')
-        const fg = cssVar('--muted-fg', '#71717a')
-        const pad = 6
-        const curve = (x: number) => Math.pow(x, 1.7)
-        ctx.strokeStyle = fg
-        ctx.globalAlpha = 0.6
-        ctx.beginPath()
-        ctx.moveTo(pad, h - pad)
-        ctx.lineTo(w - pad, h - pad)
-        ctx.moveTo(pad, h - pad)
-        ctx.lineTo(pad, pad)
-        ctx.stroke()
-        ctx.globalAlpha = 1
-        ctx.strokeStyle = accent
-        ctx.lineWidth = 2
-        ctx.beginPath()
-        for (let x = 0; x <= w - pad * 2; x += 1) {
-          const t = x / (w - pad * 2)
-          const y = h - pad - curve(t) * (h - pad * 2)
-          if (x === 0) ctx.moveTo(pad + x, y)
-          else ctx.lineTo(pad + x, y)
-        }
-        ctx.stroke()
-        const mx = pad + force * (w - pad * 2)
-        const my = h - pad - curve(force) * (h - pad * 2)
-        ctx.fillStyle = accent
-        ctx.beginPath()
-        ctx.arc(mx, my, 4, 0, Math.PI * 2)
-        ctx.fill()
       }}
     />
   )
@@ -277,162 +190,286 @@ export function FrequencyPanel({ lo, hi, feeds, peaks, sampleRate, style, onChan
   )
 }
 
-function TravelHandle({ value, label, min, max, onChange }: {
-  value: number
-  label: string
-  min: number
-  max: number
-  onChange: (v: number) => void
-}) {
-  const track = useRef<HTMLDivElement>(null)
-  const t = (value - min) / (max - min)
-  const startDrag = (event: React.PointerEvent) => {
-    event.preventDefault()
-    ;(event.target as HTMLElement).setPointerCapture?.(event.pointerId)
-    const move = (e: PointerEvent) => {
-      const el = track.current?.parentElement
-      if (!el) return
-      const rect = el.getBoundingClientRect()
-      const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width))
-      const next = min + ratio * (max - min)
-      const snapped = Math.round(next / 0.05) * 0.05
-      onChange(Math.round(Math.min(max, Math.max(min, snapped)) * 100) / 100)
-    }
-    const up = () => {
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', up)
-    }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up)
-  }
-  return (
-    <div
-      ref={track}
-      role="slider"
-      tabIndex={0}
-      aria-label={label}
-      aria-valuemin={min}
-      aria-valuemax={max}
-      aria-valuenow={Math.round(value * 100) / 100}
-      aria-valuetext={`${label} ${fmtRange(value)}`}
-      className="travel__handle"
-      style={{ left: `${t * 100}%` }}
-      onPointerDown={startDrag}
-      onKeyDown={(event) => {
-        if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
-          event.preventDefault()
-          onChange(Math.round(Math.min(max, Math.max(min, value - 0.05)) * 100) / 100)
-        } else if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
-          event.preventDefault()
-          onChange(Math.round(Math.min(max, Math.max(min, value + 0.05)) * 100) / 100)
-        } else if (event.key === 'Home') {
-          event.preventDefault()
-          onChange(min)
-        } else if (event.key === 'End') {
-          event.preventDefault()
-          onChange(max)
-        }
-      }}
-    >
-      <span className="travel__stem" aria-hidden="true" />
-      <span className="travel__tip" aria-hidden="true" />
-    </div>
-  )
-}
-
-/** Range — Figma `Organism/RangePanel` 300x235. Handles are the controls. */
-export function RangePanel({ silent, peak, feeds, playing, canPlay, style, onTogglePlay, onChange, onReset, onClose }: {
-  silent: number
-  peak: number
-  feeds: string
-  playing: boolean
-  canPlay: boolean
-  style?: React.CSSProperties
-  onTogglePlay: () => void
-  onChange: (range: [number, number]) => void
-  onReset: () => void
-  onClose: () => void
-}) {
-  const lo = Math.min(silent, peak)
-  const hi = Math.max(silent, peak)
-  const left = ((lo + 1) / 2) * 100
-  const width = Math.max(1.5, ((hi - lo) / 2) * 100)
-  return (
-    <PanelShell title="Range" chip={`${fmtRange(silent)} - ${fmtRange(peak)}`} onClose={onClose} width={300} style={style}>
-      <div className="travel" aria-label="Silent to peak range">
-        <div className="travel__track" aria-hidden="true">
-          <span className="travel__span" style={{ left: `${left}%`, width: `${width}%` }} />
-        </div>
-        <TravelHandle value={silent} label="Silent" min={-1} max={peak} onChange={(v) => onChange([v, peak])} />
-        <TravelHandle value={peak} label="Peak" min={silent} max={1} onChange={(v) => onChange([silent, v])} />
-        <button
-          type="button"
-          className="travel__preview"
-          disabled={!canPlay}
-          onClick={onTogglePlay}
-          aria-label={playing ? 'Pause range preview' : 'Preview range on shape'}
-          aria-pressed={playing}
-        >
-          <span className="travel__play" aria-hidden="true">{playing ? '❚❚' : '▶'}</span>
-          <Text variant="caption" tone="muted">Preview</Text>
-        </button>
-      </div>
-      <Divider />
-      <Text variant="caption" tone="muted">
-        Silent is the low handle, Peak the high one. The span is the parameter own range; the handles are its min and max.
-      </Text>
-      <PanelFooter feeds={feeds} onReset={onReset} />
-    </PanelShell>
-  )
-}
-
 const WIRED_PRESETS = PRESET_COPY.filter((p) => p.wired).map((p) => p.id)
 
 /** Split width floor: below it the panel stacks (sources on top). */
 const REACT_MIN_SPLIT = 560
 
-function ReactivitySections({ row, presetNote, onPatchReactivity }: {
+function DivisionGrid({ value, onChange, label }: { value: BpmDivision; onChange: (value: BpmDivision) => void; label: string }) {
+  return (
+    <div role="group" aria-label={label} style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 4 }}>
+      {BPM_DIVISIONS.map((division) => (
+        <button
+          key={division}
+          type="button"
+          className={`preset-chip${division === value ? ' preset-chip--active' : ''}`}
+          aria-pressed={division === value}
+          onClick={() => onChange(division)}
+          style={{ justifyContent: 'center' }}
+        >
+          {division}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function MiniBar({ value, label }: { value: number; label: string }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, flex: 1, minWidth: 0 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+        <Text variant="caption" tone="muted">{label}</Text>
+        <Text variant="value">{value.toFixed(2)}</Text>
+      </div>
+      <div style={{ height: 6, borderRadius: 999, background: 'var(--border)', overflow: 'hidden' }}>
+        <div style={{ width: `${Math.max(0, Math.min(1, value)) * 100}%`, height: '100%', background: 'var(--selection-solid)' }} />
+      </div>
+    </div>
+  )
+}
+
+const clamp01 = (value: number): number => Math.max(0, Math.min(1, value))
+const fract = (value: number): number => value - Math.floor(value)
+
+function previewSource(source: string, u: number, options: {
+  bpm: number
+  division: BpmDivision
+  snapMode: SnapMode
+  snapDivision: BpmDivision
+}): number {
+  if (source === 'BPM') {
+    const beat = u * 4 * (options.bpm / 60)
+    const span = DIVISION_BEATS[options.division] ?? 1
+    return Math.exp(-fract(beat / span) * 5)
+  }
+  if (source === 'Pulse') return Math.exp(-fract(u * 4 * 2.2) * 6)
+  if (source === 'Snap & Hold') {
+    if (options.snapMode === 'db') return clamp01(0.35 + 0.25 * Math.sin(u * 4 * 2.4))
+    const span = DIVISION_BEATS[options.snapDivision] ?? 1
+    return fract((u * 4 * 2) / span) < 0.18 ? 1 : 0.15
+  }
+  if (source === 'dB') return clamp01(0.45 + 0.22 * Math.sin(u * 4 * 1.7) + 0.1 * Math.sin(u * 4 * 4.3 + 1))
+  if (source === 'Bass') return clamp01(0.48 + 0.3 * Math.sin(u * 4 * 4.2) + 0.1 * Math.sin(u * 4 * 9.1))
+  return clamp01(0.38 + 0.25 * Math.sin(u * 4 * 2.3 + 0.4) + 0.12 * Math.sin(u * 4 * 7.4 + 2))
+}
+
+function SourcePreview({ source, depth, bpm, division, snapMode, snapDivision, phase, status, playing, bpmLocked = true }: {
+  source: string
+  depth: number
+  bpm: number
+  division: BpmDivision
+  snapMode: SnapMode
+  snapDivision: BpmDivision
+  phase: number
+  status: 'idle' | 'loading' | 'ready' | 'error'
+  playing: boolean
+  bpmLocked?: boolean
+}) {
+  const base = 0.35
+  return (
+    <Preview
+      height={124}
+      label={`${source} source curve and effective parameter preview`}
+      draw={(ctx, w, h) => {
+        const accent = cssVar('--selection-solid', '#8b5cf6')
+        const fg = cssVar('--muted-fg', '#71717a')
+        const target = cssVar('--fg', '#f4f4f5')
+        const danger = cssVar('--destructive', '#ef4444')
+        const pad = 16
+        const plotW = w - pad * 2
+        const plotH = h - pad * 2
+        const y = (value: number) => pad + (1 - clamp01(value)) * plotH
+        const options = { bpm, division, snapMode, snapDivision }
+
+        ctx.clearRect(0, 0, w, h)
+        ctx.globalAlpha = 0.55
+        ctx.strokeStyle = fg
+        ctx.lineWidth = 1
+        for (let i = 0; i <= 4; i++) {
+          const gy = pad + (plotH * i) / 4
+          ctx.beginPath()
+          ctx.moveTo(pad, gy)
+          ctx.lineTo(w - pad, gy)
+          ctx.stroke()
+        }
+        ctx.globalAlpha = 1
+
+        if (status !== 'ready') {
+          ctx.fillStyle = status === 'error' ? danger : fg
+          ctx.font = '12px Inter, sans-serif'
+          ctx.fillText(
+            status === 'idle' ? 'No audio loaded — settings stay put' : status === 'loading' ? 'Analysing audio…' : 'Audio engine error — retry the source',
+            pad,
+            h / 2,
+          )
+          return
+        }
+        const needsLock = source === 'BPM' || (source === 'Snap & Hold' && snapMode === 'bpm')
+        if (needsLock && !bpmLocked) {
+          ctx.fillStyle = fg
+          ctx.font = '12px Inter, sans-serif'
+          ctx.fillText('No BPM lock — source inactive', pad, h / 2)
+          return
+        }
+
+        ctx.setLineDash([4, 5])
+        ctx.strokeStyle = fg
+        ctx.globalAlpha = 0.7
+        ctx.beginPath()
+        ctx.moveTo(pad, y(base))
+        ctx.lineTo(w - pad, y(base))
+        ctx.stroke()
+        ctx.setLineDash([])
+        ctx.globalAlpha = 1
+
+        const samples = 180
+        ctx.beginPath()
+        for (let i = 0; i <= samples; i++) {
+          const u = i / samples
+          const value = previewSource(source, u, options)
+          const px = pad + u * plotW
+          if (i === 0) ctx.moveTo(px, y(value))
+          else ctx.lineTo(px, y(value))
+        }
+        ctx.strokeStyle = accent
+        ctx.lineWidth = 1.5
+        ctx.globalAlpha = 0.75
+        ctx.stroke()
+
+        ctx.beginPath()
+        for (let i = 0; i <= samples; i++) {
+          const u = i / samples
+          const value = clamp01(base + depth * previewSource(source, u, options))
+          const px = pad + u * plotW
+          if (i === 0) ctx.moveTo(px, y(value))
+          else ctx.lineTo(px, y(value))
+        }
+        ctx.strokeStyle = target
+        ctx.lineWidth = 2.5
+        ctx.globalAlpha = 1
+        ctx.stroke()
+
+        const px = pad + Math.max(0, Math.min(1, phase)) * plotW
+        ctx.strokeStyle = fg
+        ctx.lineWidth = 1
+        ctx.beginPath()
+        ctx.moveTo(px, pad)
+        ctx.lineTo(px, h - pad)
+        ctx.stroke()
+        ctx.fillStyle = playing ? target : fg
+        ctx.beginPath()
+        ctx.arc(px, y(clamp01(base + depth * previewSource(source, phase, options))), 4, 0, Math.PI * 2)
+        ctx.fill()
+      }}
+    />
+  )
+}
+
+function DepthControl({ value, target, onChange }: { value: number; target: string | null; onChange: (value: number) => void }) {
+  const [min, max] = depthSpanFor(target)
+  const pct = ((value - min) / (max - min)) * 100
+  const zero = ((0 - min) / (max - min)) * 100
+  const left = Math.min(pct, zero)
+  const width = Math.abs(pct - zero)
+  return (
+    <section className="dock-pop__card" aria-label="Depth">
+      <div className="dock-pop__cardhead">
+        <Text variant="body-strong">Depth</Text>
+        <Badge tone="accent">signed</Badge>
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <Text variant="caption" tone="muted">−</Text>
+        <div style={{ position: 'relative', flex: 1, height: 34 }}>
+          <div style={{ position: 'absolute', left: 0, right: 0, top: 14, height: 6, borderRadius: 999, background: 'var(--border)' }} />
+          <div style={{ position: 'absolute', left: `${left}%`, width: `${width}%`, top: 14, height: 6, borderRadius: 999, background: 'var(--selection-solid)' }} />
+          <div style={{ position: 'absolute', left: '50%', top: 8, height: 18, width: 1, background: 'var(--muted-fg)' }} />
+          <div style={{ position: 'absolute', left: `${pct}%`, top: 7, width: 12, height: 20, marginLeft: -6, borderRadius: 4, background: 'var(--fg)', border: '2px solid var(--bg)' }} />
+          <input
+            type="range"
+            min={min}
+            max={max}
+            step={target && target.includes('rotation') ? 1 : 0.01}
+            value={value}
+            aria-label="Depth"
+            onChange={(event) => onChange(Number(event.target.value))}
+            style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', opacity: 0, cursor: 'pointer' }}
+          />
+        </div>
+        <Text variant="caption" tone="muted">+</Text>
+        <ValueInput value={value} min={min} max={max} step={target && target.includes('rotation') ? 1 : 0.01} label="Depth value" width={62} onChange={onChange} />
+      </div>
+      <Text variant="caption" tone="muted">0 = no modulation. Positive raises the value; negative lowers it.</Text>
+    </section>
+  )
+}
+
+// One row idiom for the Reactivity cards: a muted field label, the control, a tabular value.
+function FieldRow({ label, value, children }: { label: string; value?: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="react-row">
+      <Text variant="caption" tone="muted">{label}</Text>
+      {children}
+      {value !== undefined ? (
+        <Text variant="value" className="react-row__value">{value}</Text>
+      ) : null}
+    </div>
+  )
+}
+
+function ReactivitySections({ row, presetNote, manualBpm, detectedBpm, bpmConfidence, bpmPhase, bpmLocked, playing, status, onPatchReactivity, onPatchAnalysis, onDepth, onManualBpm }: {
   row: PresetRow
   presetNote: string
+  manualBpm: number | null
+  detectedBpm: number | null
+  bpmConfidence: number
+  bpmPhase: number
+  bpmLocked: boolean
+  playing: boolean
+  status: 'idle' | 'loading' | 'ready' | 'error'
   onPatchReactivity: (patch: Partial<RowReactivity>) => void
+  onPatchAnalysis: (patch: Partial<RowAnalysis>) => void
+  onDepth: (depth: number) => void
+  onManualBpm: (bpm: number | null) => void
 }) {
   const r = row.reactivity
-  const pulse = row.presetId === 'Pulse'
+  const analysis = row.analysis
+  const target = rowTarget(row)
+  const source = row.presetId
+  const bpm = manualBpm ?? detectedBpm ?? 120
+  const manual = manualBpm != null
+  const pulse = PULSE_PRESETS[analysis.pulsePreset] ?? PULSE_PRESETS.default
   return (
     <div className="react-sections">
-      <section className="dock-pop__card" aria-label="Band">
+      <section className="dock-pop__card" aria-label="Source preview">
         <div className="dock-pop__cardhead">
-          <Text variant="body-strong">Band</Text>
-          <Text variant="value">{Math.round(row.band[0])} – {Math.round(row.band[1])} Hz</Text>
+          <Text variant="body-strong">Source preview</Text>
+          <Badge>{status === 'ready' ? 'LIVE' : status.toUpperCase()}</Badge>
         </div>
+        <SourcePreview
+          source={source}
+          depth={row.depth}
+          bpm={bpm}
+          division={analysis.bpmDivision}
+          snapMode={analysis.snapMode}
+          snapDivision={analysis.snapDivision}
+          phase={bpmPhase}
+          status={status}
+          playing={playing}
+          bpmLocked={bpmLocked}
+        />
         <Text variant="caption" tone="muted">{presetNote}</Text>
       </section>
+
+      <DepthControl value={row.depth} target={target} onChange={onDepth} />
 
       <section className="dock-pop__card" aria-label="Response">
         <div className="dock-pop__cardhead">
           <Text variant="body-strong">Response</Text>
+          <Text variant="value">{r.response.toFixed(2)} glide</Text>
         </div>
-        <EnvelopePreview attack={r.attack} release={r.release} threshold={r.threshold} />
         <div className="dock-pop__row">
-          <Text variant="label" tone="muted">Threshold</Text>
-          <div className="param-control">
-            <Slider value={r.threshold} min={0} max={1} step={0.01} showValue={false} width="fill" label="Threshold" onChange={(v) => onPatchReactivity({ threshold: v })} />
-            <ValueInput value={r.threshold} min={0} max={1} step={0.01} label="Threshold value" onChange={(v) => onPatchReactivity({ threshold: v })} />
-          </div>
-        </div>
-        <div className="dock-pop__row dock-pop__indent">
-          <Text variant="label" tone="muted">Attack</Text>
-          <div className="param-control">
-            <Slider value={r.attack} min={0} max={0.5} step={0.005} showValue={false} width="fill" label="Attack" onChange={(v) => onPatchReactivity({ attack: v })} />
-            <ValueInput value={r.attack} min={0} max={0.5} step={0.005} label="Attack value" onChange={(v) => onPatchReactivity({ attack: v })} />
-          </div>
-        </div>
-        <div className="dock-pop__row dock-pop__indent">
-          <Text variant="label" tone="muted">Release</Text>
-          <div className="param-control">
-            <Slider value={r.release} min={0} max={0.5} step={0.005} showValue={false} width="fill" label="Release" onChange={(v) => onPatchReactivity({ release: v })} />
-            <ValueInput value={r.release} min={0} max={0.5} step={0.005} label="Release value" onChange={(v) => onPatchReactivity({ release: v })} />
-          </div>
+          <Text variant="label" tone="muted">Curve</Text>
+          <Segmented value={r.curve} options={['linear', 'exp', 'spring']} label="Curve" onChange={(value) => onPatchReactivity({ curve: value as RowReactivity['curve'] })} />
         </div>
         <div className="dock-pop__row">
           <Text variant="label" tone="muted">Glide</Text>
@@ -441,31 +478,101 @@ function ReactivitySections({ row, presetNote, onPatchReactivity }: {
             <ValueInput value={r.response} min={0} max={1} step={0.01} label="Response glide value" onChange={(v) => onPatchReactivity({ response: v })} />
           </div>
         </div>
+        <Text variant="caption" tone="muted">Sensitivity stays on the row; the analysis owns attack and release.</Text>
       </section>
 
-      <section className="dock-pop__card" aria-label="Force">
-        <div className="dock-pop__cardhead">
-          <Text variant="body-strong">Force</Text>
-        </div>
-        <ForcePreview force={r.force} />
-        <div className="param-control">
-          <Slider value={r.force} min={0} max={1} step={0.01} showValue={false} width="fill" label="Force" onChange={(v) => onPatchReactivity({ force: v })} />
-          <ValueInput value={r.force} min={0} max={1} step={0.01} label="Force value" onChange={(v) => onPatchReactivity({ force: v })} />
-        </div>
-        <Text variant="caption" tone="muted">
-          Eased: 0.5 on the slider is 0.32 of the gain.
-        </Text>
-      </section>
+      {source === 'BPM' ? (
+        <section className="dock-pop__card" aria-label="BPM">
+          <div className="dock-pop__cardhead">
+            <Text variant="body-strong">BPM</Text>
+            <Badge>{manual ? 'MANUAL' : !bpmLocked ? 'NO LOCK' : 'DETECTED'}</Badge>
+          </div>
+          <DivisionGrid value={analysis.bpmDivision} onChange={(bpmDivision) => onPatchAnalysis({ bpmDivision })} label="BPM division" />
+          <FieldRow label="Source" value={manual ? undefined : detectedBpm == null ? 'waiting' : `${detectedBpm} BPM`}>
+            <Checkbox checked={manual} onChange={(on) => onManualBpm(on ? (detectedBpm ?? 120) : null)} label="Manual BPM" />
+            {manual ? (
+              <ValueInput value={manualBpm ?? 120} min={20} max={400} step={1} label="Manual BPM" width={70} onChange={onManualBpm} />
+            ) : null}
+          </FieldRow>
+          <FieldRow label="Confidence" value={bpmConfidence.toFixed(2)} />
+          <FieldRow label="Phase" value={bpmPhase.toFixed(2)}>
+            <div className="react-phase" aria-hidden="true">
+              <div className="react-phase__dot" style={{ left: `${clamp01(bpmPhase) * 100}%` }} />
+            </div>
+          </FieldRow>
+          <Text variant="caption" tone="muted">Phase anchors at play/seek. Without a lock the source is inactive, not a synthetic clock.</Text>
+        </section>
+      ) : null}
 
-      {pulse ? (
+      {source === 'Pulse' ? (
         <section className="dock-pop__card" aria-label="Pulse">
           <div className="dock-pop__cardhead">
             <Text variant="body-strong">Pulse</Text>
           </div>
-          <div className="flex items-center gap-2">
-            <Text variant="label" tone="muted">Curve</Text>
-            <Segmented value={r.curve} options={['linear', 'exp', 'spring']} label="Pulse curve" onChange={(value) => onPatchReactivity({ curve: value as RowReactivity['curve'] })} />
+          <Segmented
+            value={analysis.pulsePreset}
+            options={['default', 'punchy', 'soft']}
+            label="Pulse preset"
+            onChange={(value) => onPatchAnalysis({ pulsePreset: value as PulsePreset, pulseGate: PULSE_PRESETS[value as PulsePreset].gate })}
+          />
+          <FieldRow label="Gate" value={analysis.pulseGate.toFixed(2)}>
+            <Slider value={analysis.pulseGate} min={0} max={1} step={0.01} showValue={false} width="fill" label="Pulse gate" onChange={(v) => onPatchAnalysis({ pulseGate: v })} />
+          </FieldRow>
+          <div style={{ display: 'flex', gap: 12 }}>
+            <MiniBar value={pulse.attack} label="Attack · analysis" />
+            <MiniBar value={pulse.sustain} label="Sustain · analysis" />
+            <Text variant="caption" tone="muted">{pulse.releaseMs} ms</Text>
           </div>
+          <Text variant="caption" tone="muted">Attack triggers; sustain fills. Preset weights and release are analysis-owned.</Text>
+        </section>
+      ) : null}
+
+      {source === 'Snap & Hold' ? (
+        <section className="dock-pop__card" aria-label="Snap and hold">
+          <div className="dock-pop__cardhead">
+            <Text variant="body-strong">Snap &amp; Hold</Text>
+          </div>
+          <FieldRow label="Trigger">
+            <Segmented
+              value={analysis.snapMode === 'db' ? 'dB' : 'BPM'}
+              options={['BPM', 'dB']}
+              label="Snap trigger"
+              onChange={(value) => onPatchAnalysis({ snapMode: value === 'dB' ? 'db' : 'bpm' })}
+            />
+          </FieldRow>
+          {analysis.snapMode === 'bpm' ? (
+            <DivisionGrid value={analysis.snapDivision} onChange={(snapDivision) => onPatchAnalysis({ snapDivision })} label="Snap division" />
+          ) : (
+            <FieldRow label="Gate" value={analysis.snapGate.toFixed(2)}>
+              <Slider value={analysis.snapGate} min={0} max={1} step={0.01} showValue={false} width="fill" label="Snap gate" onChange={(v) => onPatchAnalysis({ snapGate: v })} />
+            </FieldRow>
+          )}
+          <FieldRow label="Hold" value={`${Math.round(analysis.snapHoldMs)} ms`}>
+            <Slider value={analysis.snapHoldMs} min={50} max={1000} step={10} showValue={false} width="fill" label="Snap hold" onChange={(v) => onPatchAnalysis({ snapHoldMs: v })} />
+          </FieldRow>
+          <Text variant="caption" tone="muted">Samples the normalized level. A new trigger replaces the held value; the hold does not retrigger.</Text>
+        </section>
+      ) : null}
+
+      {source === 'Spectral' ? (
+        <section className="dock-pop__card" aria-label="Spectral band">
+          <div className="dock-pop__cardhead">
+            <Text variant="body-strong">Band</Text>
+          </div>
+          <Text variant="value">{Math.round(row.band[0])} – {Math.round(row.band[1])} Hz</Text>
+          <Text variant="caption" tone="muted">Open Frequency to choose the band. The detector itself is analysis-owned.</Text>
+        </section>
+      ) : null}
+
+      {source === 'dB' || source === 'Bass' ? (
+        <section className="dock-pop__card" aria-label="Source analysis">
+          <div className="dock-pop__cardhead">
+            <Text variant="body-strong">{source === 'dB' ? 'Whole-track level' : 'Bass body'}</Text>
+            <Badge>ANALYSIS</Badge>
+          </div>
+          <Text variant="caption" tone="muted">
+            {source === 'dB' ? 'The band is idle; depth and response are the only trims.' : 'Fixed 20–500 Hz body; the frequency controls stay out of this source.'}
+          </Text>
         </section>
       ) : null}
     </div>
@@ -475,16 +582,26 @@ function ReactivitySections({ row, presetNote, onPatchReactivity }: {
 /**
  * Reactivity — split view with a min width (rail 168 + sections); when the
  * host cannot fit it, the panel stacks to a single view with the Sources
- * panel on top. `layout` forces a view; `auto` measures the parent.
+ * panel on top. Only the selected source's settings are rendered.
  */
-export function ReactivityPanel({ row, presetNote, enabled, layout = 'auto', style, onPresetChange, onPatchReactivity, onToggleEnabled, onResetAudio, onClose }: {
+export function ReactivityPanel({ row, presetNote, enabled, layout = 'auto', style, manualBpm, detectedBpm, bpmConfidence, bpmPhase, bpmLocked = true, playing, status, onPresetChange, onPatchReactivity, onPatchAnalysis, onDepth, onManualBpm, onToggleEnabled, onResetAudio, onClose }: {
   row: PresetRow
   presetNote: string
   enabled: boolean
   layout?: 'auto' | 'split' | 'stacked'
   style?: React.CSSProperties
+  manualBpm: number | null
+  detectedBpm: number | null
+  bpmConfidence: number
+  bpmPhase: number
+  bpmLocked?: boolean
+  playing: boolean
+  status: 'idle' | 'loading' | 'ready' | 'error'
   onPresetChange: (presetId: string) => void
   onPatchReactivity: (patch: Partial<RowReactivity>) => void
+  onPatchAnalysis: (patch: Partial<RowAnalysis>) => void
+  onDepth: (depth: number) => void
+  onManualBpm: (bpm: number | null) => void
   onToggleEnabled: (enabled: boolean) => void
   onResetAudio: () => void
   onClose: () => void
@@ -502,7 +619,23 @@ export function ReactivityPanel({ row, presetNote, enabled, layout = 'auto', sty
     return () => ro.disconnect()
   }, [layout])
   const stacked = layout === 'stacked' || (layout === 'auto' && narrow)
-  const sections = <ReactivitySections row={row} presetNote={presetNote} onPatchReactivity={onPatchReactivity} />
+  const sections = (
+    <ReactivitySections
+      row={row}
+      presetNote={presetNote}
+      manualBpm={manualBpm}
+      detectedBpm={detectedBpm}
+      bpmConfidence={bpmConfidence}
+      bpmPhase={bpmPhase}
+      bpmLocked={bpmLocked}
+      playing={playing}
+      status={status}
+      onPatchReactivity={onPatchReactivity}
+      onPatchAnalysis={onPatchAnalysis}
+      onDepth={onDepth}
+      onManualBpm={onManualBpm}
+    />
+  )
   return (
     <div ref={rootRef} className={`panel dock-pop dock-pop--react${stacked ? ' dock-pop--react-stacked' : ''}`} role="dialog" aria-modal="false" aria-label={`Reactivity, ${row.presetId}`} style={style}>
       <div className="panel__head">
@@ -583,14 +716,18 @@ export function ReactivityPanel({ row, presetNote, enabled, layout = 'auto', sty
 }
 
 /** Advanced — target-only sidecar: the shared panel, reactivity context. */
-export function AdvancedPanel({ target, modulation, link, defaults, style, onPatchModulation, onToggleLink, onResetTarget, onClose }: {
+export function AdvancedPanel({ target, modulation, link, defaults, enabled, source, depth, style, onPatchModulation, onToggleLink, onToggleEnabled, onResetTarget, onClose }: {
   target: string | null
   modulation: Modulation | undefined
   link: LinkState
   defaults: { motion: string; direction: string }
+  enabled?: boolean
+  source?: string
+  depth?: number
   style?: React.CSSProperties
   onPatchModulation: (patch: ModPatch) => void
   onToggleLink: (key: LinkKey) => void
+  onToggleEnabled?: (enabled: boolean) => void
   onResetTarget: () => void
   onClose: () => void
 }) {
@@ -601,15 +738,17 @@ export function AdvancedPanel({ target, modulation, link, defaults, style, onPat
       modulation={modulation}
       link={link}
       defaults={defaults}
+      enabled={enabled}
+      source={source}
+      depth={depth}
       width={320}
       style={style}
       className="dock-pop--adv"
       onPatchModulation={onPatchModulation}
       onToggleLink={onToggleLink}
+      onToggleEnabled={onToggleEnabled}
       onReset={onResetTarget}
       onClose={onClose}
     />
   )
 }
-
-export { DEFAULT_REACTIVITY }

@@ -25,6 +25,7 @@
   --selection: #8b5cf6;
   --selection-solid: #8b5cf6;
   --selection-fg: #0a0a0a;
+  --override: #ff5a3c;
   --sidebar: #171717;
   --sidebar-fg: #fafafa;
   --canvas-backdrop: #0a0a0a;
@@ -74,6 +75,7 @@
   --selection: #8b5cf6;
   --selection-solid: #8b5cf6;
   --selection-fg: #0a0a0a;
+  --override: #ff5a3c;
   --sidebar: #fafafa;
   --sidebar-fg: #0a0a0a;
   --canvas-backdrop: #f5f5f5;

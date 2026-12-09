@@ -9,7 +9,7 @@ Rules: only inspector-manipulable params are targets; tools and structural grid 
 | `level` | RMS of the selected band | 0–1 | default source |
 | `kick` | low-band transient envelope | 0–1 | attack/release set audio-side |
 | `bass` | 40–120 Hz energy | 0–1 | smoothed |
-| `bpm` | detected tempo | 40–200 | drives loop timing, not a 0–1 signal |
+| `bpm` | detected tempo + confidence/phase | 40–200 | drives BPM division steps; manual override; no synthetic 82 fallback |
 
 ## 2. Targets — Shape (Select)
 | Path | Param | Range | Default | 0 means | Source |
@@ -61,9 +61,10 @@ While audio is paused or not loaded, every modulated value resolves to its defau
 5. Dock rows + presets.
 6. Tests: default-on-pause, range clamp, path round-trip.
 
-## 9. V1 implementation (2026-12-04, corrected)
+## 9. First V1 pass (2026-12-04, historical; superseded by §10)
 
-Status: **implemented, presets-only dock on the V0 chain**.
+Status at the time: **implemented, presets-only dock on the V0 chain**. The `#0` chain and the
+ceiling/range semantics below are retired; §10 is the current contract.
 
 The first pass used a toy engine plus a CSS-transformed canvas. That was
 slop: invented sources, targets and behaviour. The corrected pass keeps the
@@ -108,6 +109,88 @@ Semantics (V0): the panel value is the ceiling; audio sweeps 0 to ceiling,
 never above. Pause means no signal, not a frozen one: values glide back
 to base. Bars left of the playhead use the accent, right use muted.
 
-Deferred: BPM as a modulation source switch, cell-level picking on canvas
-(A2), Scenes view (Animate timeline), persistence, PNG export, code-split
-for the three/webgpu bundle.
+Deferred: BPM as a modulation source switch, cell-level picking on canvas (A2), Scenes view (Animate timeline), persistence, PNG export, code-split for the three/webgpu bundle.
+
+## 10. AS-11 — verified contract (2026-12-06)
+
+This section supersedes the ceiling/range description in §9 for the row runtime. The V0 legacy
+chain `#0` is retired: `presetRuntime` is the only audio path in `main.tsx`.
+
+**Frame** (`src/canvas/lib/analysis.ts`): one `AnalysisFrame` per engine update with `level`,
+`pulse.attack` per preset, `pulse.sustain`, and `bpm { value, confidence, phase, beat, source,
+locked }`. BPM without a lock or manual value is inactive; there is no synthetic clock.
+
+**Rows** (`src/canvas/lib/preset-row.ts`): `depth` is the only signed depth, in the target's own
+unit. Positive raises, negative lowers, zero is a no-op. `analysis` owns `bpmDivision`, `pulsePreset`,
+`pulseGate`, `snapMode`, `snapDivision`, `snapGate`, `snapHoldMs`; a row only trims depth and response.
+The old `range/force/ceiling/attack/release/threshold` are no longer part of the row runtime.
+
+**Composition** (`src/canvas/lib/preset-runtime.ts`):
+
+- element: `element.offsetX/Y`, `element.rotation`, `element.scale`, `element.opacity` in a separate frame;
+- cells: `resolveCellTransform` composes offset absolute, rotation/scale additive, opacity multiplicative;
+- shape/effects: `properties` and `dancing` deltas, clamped per parameter;
+- element offset movement: **Default** = ink-only Pac-Man inside the intact grid (depth sets the speed,
+  the signal accelerates it, only the ink wraps); **Loop** = the grid itself moves and wraps (other
+  grids) and the ink follows, with optional **Add Ping Pong** bounce applied to the ink only;
+  **Ping Pong** = one continuous ink bounce per modulation trigger (restarts from base in the advanced
+  direction, bounces at min(depth, grid edge), grid still);
+- the shader keeps two coordinates: `cu` (ink: element offset/rotation/scale + ink wrap) and `cuGrid`
+  (grid lines: grid offset/wrap only), so default/pingpong never move the grid layer;
+- cell offset movement: stepped, triggered by onset, BPM division (only with lock), Pulse gate, Snap or dB gate;
+- pause/disable/remove/unload: output returns to base in ~200 ms (`RETURN_TAU = 50 ms`); disable keeps
+  the movement state for re-enable; remove/unload drops it.
+
+**Verified surface**: 43 tests (AS-08/09/10/11; new A5/A5b/A5c cover continuous Pac-Man, ping-pong
+restart and loop+Add Ping Pong); `npm run typecheck`; `npm run build`; `npm run probe:as11` (Chrome
+headless CDP: editor panel BPM 1/4→1/8, `NO LOCK` without audio, 59–61 fps, 18.9–20.1 MB heap,
+unchanged grid digest on `#as-08`/`#as-09`).
+
+**Known limits**: the CPU hit-test reads the packed cell position but not the `motion` sample shift;
+A3 with a fractional amount is covered by the pure resolver, the stepped runtime uses whole steps;
+real-audio visual tuning remains manual; the movement dB trigger still uses a fixed 0.5 threshold.
+
+## 11. Knob-first contract (2026-12-07, directive)
+
+This section is the default rule for every audio modulation and animation in V1. It supersedes any
+reading of §9–§10 in which audio moved the canvas without moving a parameter.
+
+1. Audio never targets the canvas. A source emits a normalized field (0..1); the field writes one
+   inspector parameter. The canvas is downstream only.
+2. The parameter is the binding target: one exact `PropertyPath` per binding, one binding per path.
+3. A bound parameter shows the violet diamond next to its label in two states: `assigned` (always, it
+   marks the binding) and `active` (the field is non-zero).
+4. The knob and its numeric field show the **resolved** value, never the stored base alone.
+5. Tool, structural grid, export, panels, rail and dialogs stay outside ReactTo.
+6. Reference model and per-parameter audit: `.omo/wayfinder/specs/140-modulazione-knob-first.md`.
+   Binding shape: `range`, `calibration {floor, ceiling, curve}`, `inverted`, `band`, `envelope`.
+7. Decisions closed 2026-12-07: value is non-destructive (knob shows the resolved value, the base is
+   preserved), stop returns to base in ~200 ms, the binding's output is an absolute `range` with a
+   one-time conversion from `depth`. Prerequisite: a test harness in `v1/` (T146).
+8. Only controllable paths can be offered by the picker: `CONTROLLED_PATHS` in `modulation-catalog.ts`.
+   A parameter with no knob in this build is not a legal target (T148 guard).
+
+## 12. Ink-first invariant (2026-12-07, directive)
+
+Every modulation and behavior setting acts on the **ink inside the cells**, never on the grid. The grid is
+the frame the ink lives in: it does not scale, rotate, fade, gain or blur with audio.
+
+- Ink surfaces: cell primitive (size, roundness, aspect, padding, corner, inner), junction (goop force,
+  internal-corner profile), cell transform (offset, rotation, scale, opacity), element transform of the
+  ink layer (offset, rotation, scale, opacity), look (hue, invert).
+- Grid surfaces: none. T158 (spec 141): the loop edge no longer moves the grid either — the ink wraps on
+  the axis, the grid lines stay at rest. The grid is never scaled, rotated, faded or re-spaced by the
+  element.
+- The behavioral logic is audited one element at a time against this rule in T150.
+- `grid.lineWidth` stays a grid surface with no knob and no target (T148): it is the frame, not ink.
+- T159 goop surface (2026-12-07): **Goop force** (`shape.goop`, the reach rides on it) + **Goop profile**
+  (`shape.goopProfile`, roundness of the internal corners). External corners stay with the cell roundness.
+  Reach/decay/joins are internal; per cell only `cell.goopForce` survives (0 opts the cell out).
+- Field contract for the wrap (T151): the clip is **per axis**. The axis that wraps keeps reading and
+  painting across the frame (the duplicate is the wrap margin); the other axis stays hard-clipped. CPU
+  (`samplePackedCellField`) and GPU (`makeFieldNode`) share the rule; GPU takes `max(outsideWrap, wrapX/wrapY)`.
+  Parity harness: `npm run probe:wrap` in `v1/` (dev server + Chrome CDP), 4096 samples per case, max |Δ| ≤ 1e-5.
+- Span contract (T153): `PROPERTY_SPAN` is the single absolute span. Aliases share the canonical span
+  (`cell.scale` = `cell.size`, `cell.cornerRadius` = `cell.roundness`); depth ranges derive from the span,
+  except the movement offsets whose range is grid-derived. A binding's assignment range stays inside the
+  span, and `validateModulations` accepts every range the inspector produces.

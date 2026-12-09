@@ -148,6 +148,9 @@ export function mountStage(o: StageOptions): Stage {
       quad?.geometry.dispose()
       ;(quad?.material as THREE.Material | undefined)?.dispose()
       renderer.dispose()
+      // release the GL context too: hover previews mount/unmount the
+      // renderer, and live contexts are a capped browser resource
+      try { (renderer as unknown as { forceContextLoss?: () => void }).forceContextLoss?.() } catch { /* already lost */ }
       canvas.remove()
     },
   }

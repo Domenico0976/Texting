@@ -15,7 +15,8 @@
 import type { ModCurve } from './audio'
 import type { EdgeMode } from './cell-travel'
 
-export type PropertyPath = 'cell.size' | 'cell.roundness' | 'cell.aspect' | 'cell.padding' | 'cell.offset' | 'cell.offsetX' | 'cell.offsetY' | 'cell.scale' | 'cell.rotation' | 'cell.opacity' | 'cell.cornerRadius' | 'cell.innerRadius' | 'cell.goopDiameter' | 'cell.goopForce' | 'cell.goopDecay' | 'cell.bridgePinch' | 'cell.orthoAttraction' | 'cell.diagAttraction' | 'cell.attractionRange' | 'grid.lineWidth' | 'shape.goop' | 'shape.goopDecay' | 'shape.size' | 'shape.padding' | 'shape.cornerRadius' | 'shape.innerRadius' | 'shape.goopHeight' | 'shape.goopProfile' | 'shape.goopStrength' | 'shape.joinAttack' | 'shape.joinRelease'
+export type ElementPath = 'element.offsetX' | 'element.offsetY' | 'element.rotation' | 'element.scale' | 'element.opacity'
+export type PropertyPath = ElementPath | 'cell.size' | 'cell.roundness' | 'cell.aspect' | 'cell.padding' | 'cell.offset' | 'cell.offsetX' | 'cell.offsetY' | 'cell.scale' | 'cell.rotation' | 'cell.opacity' | 'cell.cornerRadius' | 'cell.innerRadius' | 'cell.goopForce' | 'cell.orthoAttraction' | 'cell.diagAttraction' | 'grid.lineWidth' | 'shape.goop' | 'shape.padding' | 'shape.cornerRadius' | 'shape.innerRadius' | 'shape.goopProfile'
 export type EffectTarget = { effect: EffectId; param: string }
 export type Target = PropertyPath | EffectTarget
 export type EffectId = 'dancing' | 'noise'
@@ -41,44 +42,40 @@ export const EFFECT_SPAN: Record<string, Record<string, [number, number]>> = {
  * by the grid-derived range (`cell-travel.ts`); the spans here are the fallback the validator uses.
  */
 export const PROPERTY_SPAN: Record<PropertyPath, [number, number]> = {
-  'cell.size': [0.25, 1.6],
+  // element transform: absolute values in the panel/target unit. Offsets are in cells (the runtime
+  // derives the grid range); rotation in degrees; scale is the rendered ratio; opacity 0..1.
+  'element.offsetX': [-6, 6],
+  'element.offsetY': [-6, 6],
+  'element.rotation': [0, 360],
+  'element.scale': [0, 3],
+  'element.opacity': [0, 1],
+  'cell.size': [0, 1.5],
   'cell.roundness': [0, 1],
   'cell.aspect': [-1, 1],
-  'cell.goopDiameter': [0, 1],
   'cell.goopForce': [0, 1],
-  'cell.goopDecay': [0, 1],
   'cell.orthoAttraction': [0, 1],
   'cell.diagAttraction': [0, 1],
-  'cell.bridgePinch': [0, 1],
-  'cell.attractionRange': [0, 1],
-  'cell.padding': [-2, 4],
+  'cell.padding': [0, 0.3],
   'cell.offset': [-1, 1],
   'cell.offsetX': [-1, 1],
   'cell.offsetY': [-1, 1],
-  // ink transform: scale is a shrink fraction (uniform 1 - delta), rotation in degrees, opacity 0..1
-  'cell.scale': [0, 1],
-  'cell.rotation': [0, 180],
+  // ink transform: aliases share the canonical span (size / roundness), rotation and opacity absolute
+  'cell.scale': [0, 1.5],
+  'cell.rotation': [-180, 180],
   'cell.opacity': [0, 1],
-  // corner radius in cell units: 0..0.5 (0.5 = quarter circle). Magnitude of the rounding reduction:
-  // the base is already the ceiling at defaults, so the engine subtracts it (the audio squares the cell).
-  'cell.cornerRadius': [0, 0.5],
-  // inner radius of the concave fillet between two filled cells, same unit
+  // corner radius alias of roundness: 0..1 (0.5 = quarter circle in cell units)
+  'cell.cornerRadius': [0, 1],
+  // inner radius of the concave fillet between two filled cells, cell units
   'cell.innerRadius': [0, 0.5],
-  // shape SDF goop: the inspector value is the base, the modulation adds to it
+  // shape SDF goop: the inspector value is the base, the modulation adds to it.
+  // T159: `shape.goop` is the goop FORCE (the reach is derived), `shape.goopProfile` is the
+  // roundness of the internal corners; decay/reach/joins are internal, no path any more.
   'shape.goop': [0, 1],
-  'shape.goopDecay': [0, 1],
-  // T75: whole-shape size feeds the kinetic grid (U.shapeAmt), not a cell property
-  'shape.size': [0, 1],
   // T77: existing shape/inspector knobs. Radii are cell units (0..0.5); padding follows the inspector.
   'shape.padding': [0, 0.3],
   'shape.cornerRadius': [0, 0.5],
   'shape.innerRadius': [0, 0.5],
-  'shape.goopHeight': [0, 1],
   'shape.goopProfile': [0, 1],
-  'shape.goopStrength': [0, 1],
-  // T93: numeric advanced merge knobs, now reachable from React-to
-  'shape.joinAttack': [0, 1],
-  'shape.joinRelease': [0, 1],
   'grid.lineWidth': [0, 4],
 }
 
@@ -182,6 +179,8 @@ export type Modulation = {
   ceiling?: number
   /** movement only: the trigger steps are discrete, and this is what happens at the end of the range */
   edge?: EdgeMode
+  /** element loop only: add the continuous mesh bounce on top of the stepped grid loop */
+  addPingPong?: boolean
   /** movement only: what moves and how; `whole` translates the entire filled shape */
   motion?: MoveMotion
   /** movement only: the step direction; left/up take the negative sign */
@@ -216,10 +215,17 @@ export const validateModulations = (mods: Modulation[]): string[] => {
       if (!params) problems.push(`unknown effect: ${m.target.effect}`)
       else if (!params.includes(m.target.param)) problems.push(`unknown ${m.target.effect} parameter: ${m.target.param}`)
     }
-    const [lo, hi] = isProperty(m.target) ? PROPERTY_SPAN[m.target] : (EFFECT_SPAN[m.target.effect]?.[m.target.param] ?? [0, 1])
-    const [silent, peak] = m.reactivity.range
-    if (!(silent >= lo - 1e-9 && silent <= hi + 1e-9) || !(peak >= lo - 1e-9 && peak <= hi + 1e-9)) {
-      problems.push(`${key}: range ${silent}..${peak} outside ${lo}..${hi}`)
+    const span = isProperty(m.target)
+      ? PROPERTY_SPAN[m.target]
+      : (EFFECT_SPAN[m.target.effect]?.[m.target.param] ?? [0, 1])
+    // An unknown path has no span: the name is the whole problem, so the range check is skipped
+    // instead of crashing on a missing tuple (it used to throw a TypeError here).
+    if (span) {
+      const [lo, hi] = span
+      const [silent, peak] = m.reactivity.range
+      if (!(silent >= lo - 1e-9 && silent <= hi + 1e-9) || !(peak >= lo - 1e-9 && peak <= hi + 1e-9)) {
+        problems.push(`${key}: range ${silent}..${peak} outside ${lo}..${hi}`)
+      }
     }
     if (!(m.reactivity.force >= 0 && m.reactivity.force <= 1)) problems.push(`${key}: force outside 0..1`)
     if (!(m.reactivity.response >= 0 && m.reactivity.response <= 1)) problems.push(`${key}: response outside 0..1`)
@@ -258,11 +264,18 @@ export const deltaFor = (target: PropertyPath, amount: number, force: number, sp
   const [lo, hi] = span ?? PROPERTY_SPAN[target]
   const a = Number.isFinite(amount) ? Math.max(0, Math.min(1, amount)) : 0
   const f = Number.isFinite(force) ? Math.max(0, Math.min(1, force)) : 0
-  return a * f * (hi - lo)
+  // A span that crosses zero has two sides; a positive amount uses the upper side (rotation: 180°,
+  // not the 360° width). A one-sided span uses its whole width.
+  return a * f * (lo < 0 ? hi : hi - lo)
 }
 
 /** A playable ceiling for a fresh modulation: `auto` (the parameter max) is too violent to start from. */
 export const DEFAULT_CEILING: Partial<Record<PropertyPath, number>> = {
+  'element.offsetX': 1,
+  'element.offsetY': 1,
+  'element.rotation': 45,
+  'element.scale': 0.3,
+  'element.opacity': 0.5,
   'cell.offsetX': 1,
   'cell.offsetY': 1,
   'cell.scale': 0.3,
@@ -274,15 +287,11 @@ export const DEFAULT_CEILING: Partial<Record<PropertyPath, number>> = {
   'cell.size': 0.45,
   'cell.roundness': 0.5,
   'cell.aspect': 0.5,
-  'cell.goopDiameter': 0.5,
   'cell.goopForce': 0.5,
-  'cell.goopDecay': 0.5,
   'cell.orthoAttraction': 0.5,
   'cell.diagAttraction': 0.5,
-  'cell.bridgePinch': 0.5,
-  'cell.attractionRange': 0.5,
   'shape.goop': 0.5,
-  'shape.goopDecay': 0.5,
+  'shape.goopProfile': 0.5,
 }
 
 const DEFAULT_EFFECT_CEILING: Record<string, number> = {
@@ -294,29 +303,3 @@ const DEFAULT_EFFECT_CEILING: Record<string, number> = {
 
 export const defaultCeiling = (target: Target): number | undefined =>
   typeof target === 'string' ? DEFAULT_CEILING[target] : DEFAULT_EFFECT_CEILING[`${target.effect}.${target.param}`]
-
-/**
- * The runtime span of a target, from the panel value (the ceiling) and the parameter's own max.
- * The audio sweeps 0 -> ceiling; the ceiling is clamped to the max, never above it. Targets that keep
- * the static span (padding, line width) return undefined.
- */
-export const spanFor = (
-  target: PropertyPath,
-  ceiling: number | undefined,
-  maxCells = 0,
-): [number, number] | undefined => {
-  const cap =
-    target === 'cell.offsetX' || target === 'cell.offsetY' ? maxCells
-      : target === 'cell.rotation' ? 180
-        : target === 'cell.scale' || target === 'cell.opacity' ? 1
-          : target === 'cell.cornerRadius' || target === 'cell.innerRadius' ? 0.5
-            : target === 'cell.roundness' || target === 'cell.aspect' || target === 'cell.goopDiameter' ||
-              target === 'cell.goopForce' || target === 'cell.goopDecay' || target === 'cell.orthoAttraction' ||
-              target === 'cell.diagAttraction' || target === 'cell.bridgePinch' || target === 'cell.attractionRange' ? 1
-              : target === 'cell.padding' ? 4
-              : null
-  if (cap === null) return undefined
-  const c = Number(ceiling)
-  const value = Math.max(0, Math.min(cap, Number.isFinite(c) ? c : cap))
-  return [0, value]
-}

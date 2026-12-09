@@ -1,6 +1,7 @@
 // preset-export.ts — T69: the flat, serializable form of the dock's React-to settings.
-// One exported row = one dock binding. Range stays signed (-1..+1, 1 = reference); band is Hz.
+// One exported row = one dock binding. Depth is signed in the target's unit; band is Hz.
 import { pathLabel, type PresetRow, type RowReactivity } from './preset-row.ts'
+import type { RowAnalysis } from './analysis.ts'
 
 export type ExportedRow = {
   path: PresetRow['path']
@@ -9,10 +10,11 @@ export type ExportedRow = {
   label: string
   source: string
   sensitivity: number
-  range: [number, number]
+  depth: number
   band: [number, number]
   enabled: boolean
   reactivity: RowReactivity
+  analysis: RowAnalysis
   effectScope?: PresetRow['effectScope']
   modulations: { target: string; enabled: boolean }[]
 }
@@ -33,10 +35,11 @@ export const exportPresetRows = (rows: readonly PresetRow[], scene = 'Grid'): Pr
     label: pathLabel(r.path),
     source: r.presetId,
     sensitivity: r.sensitivity,
-    range: [...r.range] as [number, number],
+    depth: r.depth,
     band: [...r.band] as [number, number],
     enabled: r.enabled,
     reactivity: { ...r.reactivity },
+    analysis: { ...r.analysis },
     effectScope: r.effectScope,
     modulations: r.modulations.map((m) => ({
       target: typeof m.target === 'string' ? m.target : `${m.target.effect}.${m.target.param}`,

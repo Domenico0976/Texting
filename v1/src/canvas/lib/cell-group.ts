@@ -15,20 +15,23 @@ export type CellGroup = {
 
 export const cellKey = (cell: CellCoord): string => `${cell.x}:${cell.y}`
 
+/** T170: optional coordinate -> layer name registry, so presets can show the user's cell names. */
+export type CellNames = Readonly<Record<string, string>>
+
 export const groupLabel = (index: number): string =>
   index === 0 ? 'CellsGroup-Logic' : `CellsGroup-Logic ${index + 1}`
 
 export const formatCell = (cell: CellCoord): string => `${cell.x + 1}·${cell.y + 1}`
 
-export const formatCells = (cells: readonly CellCoord[]): string =>
+export const formatCells = (cells: readonly CellCoord[], names?: CellNames): string =>
   cells
     .slice()
     .sort((a, b) => a.y - b.y || a.x - b.x)
-    .map(formatCell)
+    .map((cell) => names?.[cellKey(cell)] ?? formatCell(cell))
     .join(', ')
 
-export const groupMeta = (group: CellGroup): string =>
-  `${group.cells.length} ${group.cells.length === 1 ? 'cell' : 'cells'} · ${formatCells(group.cells)}`
+export const groupMeta = (group: CellGroup, names?: CellNames): string =>
+  `${group.cells.length} ${group.cells.length === 1 ? 'cell' : 'cells'} · ${formatCells(group.cells, names)}`
 
 export const createGroup = (
   index: number,

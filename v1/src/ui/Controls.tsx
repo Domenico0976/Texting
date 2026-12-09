@@ -108,6 +108,7 @@ export function Slider({
   orientation = 'horizontal',
   length = 160,
   showValue = true,
+  mixed = false,
 }: {
   value: number
   onChange?: (value: number) => void
@@ -123,6 +124,8 @@ export function Slider({
   orientation?: 'horizontal' | 'vertical'
   length?: number
   showValue?: boolean
+  /** T167: several cells hold different values; the value slot reads "Mix" and a move overwrites them all. */
+  mixed?: boolean
 }) {
   const pct = max > min ? Math.round(((value - min) / (max - min)) * 100) : 0
   const vertical = orientation === 'horizontal' ? false : orientation === 'vertical'
@@ -144,14 +147,20 @@ export function Slider({
         onChange={(event) => onChange?.(Number(event.target.value))}
       />
       {showValue ? (
-        <ValueInput
-          value={value}
-          min={min}
-          max={max}
-          step={step}
-          label={`${label} value`}
-          onChange={(next) => onChange?.(next)}
-        />
+        mixed ? (
+          <span className="slider__mix" title="Mix of settings in this cells selection: moving the control sets the same value on every selected cell">
+            Mix
+          </span>
+        ) : (
+          <ValueInput
+            value={value}
+            min={min}
+            max={max}
+            step={step}
+            label={`${label} value`}
+            onChange={(next) => onChange?.(next)}
+          />
+        )
       ) : null}
       {modulated ? <ModulationDiamond /> : null}
       {unit ? <span className="sr-only">{unit}</span> : null}

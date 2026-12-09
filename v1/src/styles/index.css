@@ -164,6 +164,8 @@
 
   /* slider - larger for modulation: track 6, knob 20, editable value */
   .slider { display: inline-flex; align-items: center; gap: 8px; }
+  /* T167: value slot of a mixed multi-cell selection. */
+  .slider__mix { flex: none; min-width: 40px; text-align: right; font: 500 12px/16px var(--font); color: var(--muted-fg); font-variant-numeric: tabular-nums; }
   /* DS rule: value rows fill the row — slider grows, value input stays fixed. */
   .slider--fill { flex: 1 1 auto; min-width: 0; }
   .param-control { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -241,6 +243,9 @@
   .divider { height: 1px; background: var(--border); border: 0; }
   .dot { width: 6px; height: 6px; border-radius: var(--rfull); background: var(--selection-solid); }
   .mod-diamond { width: 8px; height: 8px; border-radius: 1px; background: var(--selection-solid); transform: rotate(45deg); flex: none; }
+  /* T142: assigned vs active. The diamond is always visible on a bound row; it glows while the
+     audio field is non-zero, so the marker doubles as the live indicator. */
+  .mod-diamond--active { box-shadow: 0 0 0 2px color-mix(in oklab, var(--selection-solid) 35%, transparent); }
   .spinner {
     width: 16px; height: 16px; border-radius: var(--rfull);
     border: 2px solid var(--secondary); border-top-color: var(--selection-solid);
@@ -250,7 +255,9 @@
 
   /* rows */
   .row { display: flex; align-items: center; gap: 12px; min-height: 40px; }
-  .row__label { flex: 1; min-width: 0; }
+  .row__label { flex: 0.45; min-width: 0; }
+  /* T163: the edited-on-selection mark, next to the parameter name (orange, hover explains it) */
+  .row__override { flex: none; width: 8px; height: 8px; border-radius: 999px; background: var(--override); cursor: help; }
   /* Inspector row labels read at 14px; section titles stay 12px uppercase. */
   .inspector .row__label { font-size: 14px; line-height: 20px; font-weight: 500; }
   .setting-row { display: flex; align-items: center; gap: 12px; min-height: 48px; }
@@ -334,7 +341,17 @@
   }
   .toolbar__head { display: flex; align-items: center; justify-content: center; width: 54px; height: 54px; color: var(--fg); background: transparent; cursor: pointer; }
   .toolbar__head:hover { background: var(--accent); }
-  .toolbar__tools { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px 0; border-top: 1px solid var(--border); }
+  /* T166: collapsed, the toolbar is the active tool; hover or focus reveals the tool list. */
+  .toolbar__tools {
+    display: flex; flex-direction: column; align-items: center; gap: 2px;
+    max-height: 0; padding: 0; overflow: hidden; border-top: 1px solid transparent;
+    transition: max-height 160ms var(--ease), padding 160ms var(--ease), border-color 160ms var(--ease);
+  }
+  .toolbar:hover .toolbar__tools, .toolbar:focus-within .toolbar__tools {
+    max-height: 120px; padding: 4px 0; border-top-color: var(--border);
+  }
+  /* T166: cell mode keeps the toolbar expanded and blocking until confirm or cancel. */
+  .toolbar--locked { align-items: center; padding: 4px 0; gap: 2px; }
   .toolbar__btn {
     display: flex; align-items: center; justify-content: center;
     width: 48px; height: 48px; border-radius: var(--r8);
@@ -346,7 +363,7 @@
 
   /* inspector */
   .inspector { display: flex; align-items: stretch; height: 100%; }
-  .inspector__panel { width: 312px; height: 100%; border: 0; border-radius: 0; box-shadow: none; background: var(--card); border-right: 1px solid var(--border); }
+  .inspector__panel { width: 350px; height: 100%; border: 0; border-radius: 0; box-shadow: none; background: var(--card); border-right: 1px solid var(--border); }
   .inspector__rail { width: 48px; flex: none; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 0; background: var(--card); }
   .inspector__rail-btn {
     display: flex; align-items: center; justify-content: center;
@@ -388,6 +405,32 @@
   .tree-row:hover { background: var(--accent); color: var(--accent-fg); }
   .tree-row--active { background: var(--accent); color: var(--fg); }
   .tree-row--child { padding-left: 28px; }
+  /* T168: layers. The shape is the root; altered cells are named rows under it. */
+  .layers { display: flex; flex-direction: column; gap: 2px; }
+  .tree-row--root { color: var(--fg); font-weight: 600; }
+  .tree-row--cell { padding-right: 4px; }
+  .tree-row__main {
+    display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; height: 100%;
+    padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+  }
+  .tree-row__edit {
+    display: inline-grid; place-items: center; width: 24px; height: 24px; flex: none;
+    border-radius: var(--r4); color: var(--muted-fg); cursor: pointer; opacity: 0;
+    transition: opacity 120ms var(--ease), background 120ms var(--ease);
+  }
+  .tree-row--cell:hover .tree-row__edit, .tree-row__edit:focus-visible { opacity: 1; }
+  .tree-row__edit:hover { background: var(--border); color: var(--fg); }
+  .tree-row__eye {
+    display: inline-grid; place-items: center; width: 24px; height: 24px; flex: none;
+    border-radius: var(--r4); color: var(--muted-fg); cursor: pointer;
+  }
+  .tree-row__eye:hover { background: var(--border); color: var(--fg); }
+  .tree-row__input {
+    flex: 1; min-width: 0; height: 26px; padding: 0 8px;
+    border: 1px solid var(--border); border-radius: var(--r4);
+    background: var(--background); color: var(--fg); font: inherit;
+  }
+  .layers__empty { padding: 2px 8px 6px 28px; }
   .page { width: 800px; margin: 0 auto; padding: 32px 0 0; display: flex; flex-direction: column; gap: 32px; }
   .group { border: 1px solid var(--border); border-radius: var(--r12); background: var(--card); overflow: hidden; }
   .group__head { height: 48px; display: flex; align-items: center; padding: 0 16px; border-bottom: 1px solid var(--border); }
@@ -487,7 +530,11 @@
   .dock-pop__row { display: flex; flex-direction: column; gap: 6px; }
   .dock-pop__card { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: var(--r8); background: var(--secondary); }
   .dock-pop__cardhead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-  .dock-pop__indent { padding-left: 12px; border-left: 2px solid var(--border); }
+/* T165: one field-row idiom for the Reactivity cards (label · control · tabular value). */
+.react-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.react-row__value { flex: none; min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
+.react-phase { position: relative; flex: 1; height: 5px; border-radius: 999px; background: var(--border); }
+.react-phase__dot { position: absolute; top: -4px; width: 12px; height: 12px; margin-left: -6px; border-radius: 999px; background: var(--selection-solid); }
 
   /* thin indicator scrollbars: thumb only, no arrows, no track */
   .dock__wavescroll, .dock__table, .dock__rows, .dock-pop__body, .select__menu--overlay,
@@ -531,6 +578,7 @@
   .dock-diamond--on .mod-diamond { background: var(--selection-solid); box-shadow: 0 0 0 1px var(--selection-solid); }
   .dock-pop__advrow { display: flex; align-items: center; gap: 10px; }
   .dock-pop__advmain { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }
+  .dock-pop__advspacer { width: 32px; flex: none; }
 
   /* Figma panel heads: title + spacer + chip + close, no description */
   .dock-head__spacer { flex: 1; min-width: 8px; }
@@ -547,6 +595,26 @@
     border-radius: var(--r12); box-shadow: var(--shadow-popover);
   }
   .inspector-adv-float > .panel { flex: 1; min-width: 0; max-height: inherit; }
+  /* T143: knob context menu (right click / Shift+F10) and the diamond as a button. */
+  .mod-diamond-btn {
+    display: inline-grid; place-items: center; padding: 2px; margin-left: 2px;
+    background: none; border: 0; border-radius: 2px; cursor: pointer;
+  }
+  .mod-diamond-btn:hover { background: color-mix(in oklab, var(--selection-solid) 18%, transparent); }
+  .react-menu {
+    position: fixed; z-index: 160; min-width: 220px; padding: 4px;
+    display: flex; flex-direction: column; gap: 2px;
+    background: var(--popover); border: 1px solid var(--border);
+    border-radius: var(--r8); box-shadow: var(--shadow-popover);
+  }
+  .react-menu__item, .react-menu__note {
+    display: flex; align-items: center; min-height: 28px; padding: 0 8px;
+    border: 0; border-radius: var(--r4); background: none;
+    font: 400 13px/18px var(--font); color: var(--fg); text-align: left;
+  }
+  .react-menu__item { cursor: pointer; }
+  .react-menu__item:hover { background: var(--accent); color: var(--accent-fg); }
+  .react-menu__note { color: var(--muted-fg); cursor: default; }
   .value-chip {
     display: inline-flex; align-items: center; height: 20px; padding: 0 6px;
     border: 1px solid var(--border); border-radius: var(--r4);
@@ -758,4 +826,92 @@
   .g-grid { display: grid; gap: 16px; }
   .g-label { color: var(--muted-fg); }
   .g-swatch { height: 48px; border-radius: var(--r8); border: 1px solid var(--border); }
+
+  /* Cell picking ON the canvas (React to → cells). The live canvas stays
+     visible; an orange frame + hit grid + confirm bar sit on top. */
+  .canvas-fit { position: relative; }
+  .canvas-pick {
+    position: absolute; inset: 0; z-index: 30; outline: none;
+    box-shadow: inset 0 0 0 2px #ff5a3c;
+    background: color-mix(in srgb, #ff5a3c 4%, transparent);
+  }
+  .canvas-pick__grid {
+    position: absolute; inset: 0; display: grid; gap: 4px; padding: 4px;
+  }
+  .canvas-pick__cell {
+    position: relative; border: 0; border-radius: 3px; background: transparent; cursor: pointer;
+  }
+  .canvas-pick__cell--hover { background: color-mix(in srgb, #ff5a3c 16%, transparent); box-shadow: inset 0 0 0 2px #ff5a3c; }
+  .canvas-pick__cell--on { background: color-mix(in srgb, #ff5a3c 26%, transparent); box-shadow: inset 0 0 0 2px #ff5a3c; }
+  .canvas-pick__tick {
+    position: absolute; left: 50%; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px;
+    border-radius: 2px; background: #ff5a3c;
+  }
+  .canvas-pick__bar {
+    position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 2;
+    display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 8px 8px 8px 12px;
+    border: 1px solid var(--border); border-radius: var(--r10);
+    background: var(--popover); box-shadow: var(--shadow-popover);
+  }
+  .canvas-pick__count {
+    display: inline-flex; align-items: center; height: 22px; padding: 0 8px;
+    border-radius: var(--r6); background: color-mix(in srgb, #ff5a3c 18%, transparent);
+    color: var(--fg); font: 500 12px/16px var(--font);
+  }
+  .canvas-pick__spacer { flex: 1; min-width: 24px; }
+  .canvas-pick__hint {
+    position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 2;
+    padding: 4px 10px; border-radius: var(--rfull);
+    background: var(--popover); border: 1px solid var(--border);
+    color: var(--muted-fg); font: 500 12px/16px var(--font); white-space: nowrap;
+  }
+
+  /* PreviewCanvas — the real Quoin renderer, reused at card scale. Orange
+     overlay = the cells linked to the active React to group. */
+  .preview-canvas {
+    position: relative; width: 100%; overflow: hidden;
+    border-radius: var(--r8); border: 1px solid var(--border); background: var(--bg);
+  }
+  .preview-canvas__stage { position: absolute; inset: 0; }
+  .preview-canvas__cells {
+    position: absolute; inset: 0; display: grid; gap: 2px; padding: 2px; pointer-events: none;
+  }
+  .preview-canvas__linked {
+    background: color-mix(in srgb, #ff5a3c 32%, transparent);
+    box-shadow: inset 0 0 0 1.5px #ff5a3c; border-radius: 2px;
+  }
+  .preview-canvas__hud { position: absolute; left: 8px; bottom: 8px; display: flex; align-items: center; gap: 6px; }
+  .preview-canvas__play {
+    display: grid; place-items: center; width: 28px; height: 28px;
+    border-radius: var(--r6); background: var(--primary); color: var(--primary-fg); cursor: pointer;
+  }
+  .preview-canvas__play:hover:not(:disabled) { opacity: 0.9; }
+  .preview-canvas__play:disabled { opacity: 0.45; cursor: not-allowed; }
+  .preview-canvas__chip, .preview-canvas__note {
+    display: inline-flex; align-items: center; height: 22px; padding: 0 8px;
+    border-radius: var(--r6); background: color-mix(in srgb, var(--bg) 72%, transparent);
+    border: 1px solid var(--border); color: var(--fg); font: 500 12px/16px var(--font);
+  }
+  .preview-canvas__note { color: var(--muted-fg); }
+
+  /* React to hover preview: floating card above the dock row. */
+  .dock-hover-preview {
+    position: fixed; z-index: 95; width: 300px; padding: 8px;
+    display: flex; flex-direction: column; gap: 6px;
+    border: 1px solid var(--border); border-radius: var(--r10);
+    background: var(--popover); box-shadow: var(--shadow-popover);
+  }
+  .dock-hover-preview__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px; }
+  .dock-hover-preview__foot { display: flex; align-items: center; gap: 6px; padding: 0 2px; color: var(--muted-fg); }
+  .dock-hover-preview__spacer { flex: 1; }
+
+  /* Dock volume: a real slider, no dead button. */
+  .dock-volume { position: relative; display: flex; }
+  .dock-volume__pop {
+    position: absolute; right: 0; bottom: 44px; z-index: 60; width: 200px; padding: 10px;
+    display: flex; flex-direction: column; gap: 8px;
+    border: 1px solid var(--border); border-radius: var(--r8);
+    background: var(--popover); box-shadow: var(--shadow-popover);
+  }
+  .dock-volume__row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 }

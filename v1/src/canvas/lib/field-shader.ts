@@ -7,32 +7,40 @@ const BIG = 10
 /** Build the canonical 3x3 packed-cell field. Input/output coordinates are grid units, y up. */
 export const makeFieldNode = (U: Uniforms, gridMax = 64) => Fn(([c]: any[]) => {
   const g = vec2(U.cols, U.rows)
+  // T151: the wrap is per axis. The canvas-wide outside mode and the element loop edge add up, so a
+  // loop on x keeps reading the wrapped neighbours on x while y stays clipped at the frame.
+  const wrap = vec2(max(U.outsideWrap, U.wrapX), max(U.outsideWrap, U.wrapY))
   const fallbackPrimitive = vec4(clamp(float(1).sub(U.padding.mul(2)), 0, 1.5), U.cornerRadius.mul(2), 0, 0)
-  const fallbackJunction = vec4(U.goopStrength, U.goopDecay, U.goopProfile, U.goop)
+  // T159: the fallback junction (outside the grid) carries the internal constants directly:
+  // force 1, decay 0.35; the live goop force (reach) and profile come from the two knobs.
+  const fallbackJunction = vec4(1.0, 0.35, U.goopProfile, U.goop)
   const fallbackSurface = vec4(1, U.innerRadius, 0, U.outsideFill)
 
   const insideOf = (cell: any) => {
-    const wrapped: any = mix(cell, mod(cell, g), U.outsideWrap)
+    const wrapped: any = mix(cell, mod(cell, g), wrap)
     return step(0, wrapped.x).mul(step(wrapped.x, g.x.sub(0.5)))
       .mul(step(0, wrapped.y).mul(step(wrapped.y, g.y.sub(0.5))))
   }
   const at = (cell: any) => {
-    const wrapped: any = mix(cell, mod(cell, g), U.outsideWrap)
+    const wrapped: any = mix(cell, mod(cell, g), wrap)
     const inside = insideOf(cell)
     const st = wrapped.add(0.5).div(gridMax)
     return {
       primitive: mix(fallbackPrimitive, U.primitiveField.sample(st), inside),
       junction: mix(fallbackJunction, U.junctionField.sample(st), inside),
       surface: mix(fallbackSurface, U.surfaceField.sample(st), inside),
+      // AS-09: the packing already resolved the per-cell sample shift (zero for unselected cells).
+      motion: mix(vec4(0), U.motionField.sample(st), inside),
       inside,
     }
   }
   const ij: any = floor(c)
   const q = c.sub(ij).sub(0.5)
-  const primitive9: any[] = [], junction9: any[] = [], surface9: any[] = [], inside9: any[] = []
+  const primitive9: any[] = [], junction9: any[] = [], surface9: any[] = [], motion9: any[] = [], inside9: any[] = []
   for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
     const field = at(ij.add(vec2(dx, dy)))
-    primitive9.push(field.primitive); junction9.push(field.junction); surface9.push(field.surface); inside9.push(field.inside)
+    primitive9.push(field.primitive); junction9.push(field.junction); surface9.push(field.surface)
+    motion9.push(field.motion); inside9.push(field.inside)
   }
   const n9 = (dx: number, dy: number) => (dy + 1) * 3 + dx + 1
   const C = surface9[n9(0, 0)].a
@@ -42,6 +50,9 @@ export const makeFieldNode = (U: Uniforms, gridMax = 64) => Fn(([c]: any[]) => {
   const rbox = (p: any, radius: any) => length(max(p, 0)).add(min(max(p.x, p.y), 0)).sub(radius)
   const primitiveAt = (index: number, local: any) => {
     const p = primitive9[index], s = surface9[index]
+    // AS-09: an offset override keeps this cell at its own base position; the packed shift cancels
+    // the element translation without moving the grid or the neighbouring cells.
+    const moved = local.add(vec2(motion9[index].x, motion9[index].y))
     // T115: primitiva ferma — niente inset da diameter (goop solo su gola).
     const inset = float(0)
     // T99: no edge inset — every cell owns the same silhouette; the grid border is a hard clip.
@@ -54,9 +65,9 @@ export const makeFieldNode = (U: Uniforms, gridMax = 64) => Fn(([c]: any[]) => {
     const hxf = hx.mul(fit), hyf = hy.mul(fit)
     // T95: cornerRadius (p.g) is the only owner of the cell radius; goop never flattens it.
     const radius = min(hxf, hyf).mul(p.g)
-    const rotated = vec2(local.x.mul(cs).add(local.y.mul(sn)), local.x.mul(sn).negate().add(local.y.mul(cs)))
+    const rotated = vec2(moved.x.mul(cs).add(moved.y.mul(sn)), moved.x.mul(sn).negate().add(moved.y.mul(cs)))
     const box = rbox(abs(rotated).sub(vec2(hxf, hyf)).add(radius), radius)
-    const growingDisc = length(local).sub(s.a)
+    const growingDisc = length(moved).sub(s.a)
     // T99: expose the cell inradius so every goop reach can be capped by the silhouette.
     return { pd: mix(float(BIG), max(box, growingDisc), visibleGeometry(index)), inradius: min(min(hxf, hyf), s.a) }
   }
@@ -121,10 +132,15 @@ export const makeFieldNode = (U: Uniforms, gridMax = 64) => Fn(([c]: any[]) => {
   const qxSign = step(0, q.x), qySign = step(0, q.y)
 
   // T122r contenimento (mirror of field.ts): la griglia e` il limite, hard clip.
+  // T151: clip per asse — l'asse che avvolge non clippa, l'altro resta netto. Con nessun wrap vale
+  // lo stesso rounded box di prima (radius 0), quindi il riposo non cambia di un pixel.
+  const axisClipX = max(c.x.sub(g.x), c.x.negate())
+  const axisClipY = max(c.y.sub(g.y), c.y.negate())
+  const axisBoundary = max(mix(axisClipX, float(-BIG), wrap.x), mix(axisClipY, float(-BIG), wrap.y))
   // T95: hard grid clip; the outer rounding comes from the cells, never from the border.
   const boundaryRadius = float(0)
   const boundary = rbox(abs(c.sub(g.mul(0.5))).sub(g.mul(0.5)).add(boundaryRadius), boundaryRadius)
-  distance = max(distance, mix(boundary, float(-BIG), U.outsideWrap))
+  distance = max(distance, mix(boundary, axisBoundary, step(0.5, max(wrap.x, wrap.y))))
 
   // Guide-only fillet (rings): live where the two orthogonal neighbours both
   // emit (diameter + force) with inner gain; gated by the diagonalGoop toggle.
@@ -145,13 +161,27 @@ export const makeFieldNode = (U: Uniforms, gridMax = 64) => Fn(([c]: any[]) => {
 })
 
 /** Small offscreen picture used by the parity probe. R encodes distance as d * 0.05 + 0.5. */
-export const buildFieldProbePicture = (U: Uniforms) => {
+const buildProbePicture = (U: Uniforms, origin: any, span: any) => {
   const field = makeFieldNode(U)
   return Fn(() => {
-    const c = uv().mul(vec2(U.cols, U.rows))
+    const c = uv().mul(span).add(origin)
     const value = field(c)
     const encoded = clamp(value.x.mul(0.05).add(0.5), 0, 1)
     return vec4(encoded, value.y, value.z, 1)
   })()
 }
+
+/** Full grid, used by the SVG export. */
+export const buildFieldProbePicture = (U: Uniforms) =>
+  buildProbePicture(U, vec2(0, 0), vec2(U.cols, U.rows))
+
+/**
+ * T151 parity probe: the same field over an explicit cell-space rectangle (which may start outside
+ * the grid, where the per-axis clip lives). The texel centres are `x0 + (px + 0.5) / size * (x1 - x0)`
+ * on x and the mirrored formula on y.
+ */
+export const buildFieldProbeRectPicture = (
+  U: Uniforms,
+  rect: { x0: number; y0: number; x1: number; y1: number },
+) => buildProbePicture(U, vec2(rect.x0, rect.y0), vec2(rect.x1 - rect.x0, rect.y1 - rect.y0))
 

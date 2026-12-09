@@ -36,6 +36,16 @@ export type IconName =
   | 'check'
   | 'alert-circle'
   | 'trash-2'
+  | 'undo-dot'
+  | 'circle-check-big'
+  | 'eye'
+  | 'eye-off'
+  | 'component'
+  | 'move'
+  | 'rotate-cw'
+  | 'droplet'
+  | 'blend'
+  | 'maximize'
 
 const paths: Record<IconName, ReactNode> = {
   'layout-grid': (
@@ -141,6 +151,64 @@ const paths: Record<IconName, ReactNode> = {
   'trash-2': (
     <>
       <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6" />
+    </>
+  ),
+  'undo-dot': (
+    <>
+      <path d="M21 17a9 9 0 0 0-15-6.7L3 13" />
+      <path d="M3 7v6h6" />
+      <circle cx="12" cy="17" r="1" />
+    </>
+  ),
+  'circle-check-big': (
+    <>
+      <path d="M21.8 10A10 10 0 1 1 17 3.34" />
+      <path d="M9 11l3 3L22 4" />
+    </>
+  ),
+  eye: (
+    <>
+      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" />
+      <circle cx="12" cy="12" r="3" />
+    </>
+  ),
+  'eye-off': (
+    <>
+      <path d="M9.9 4.24A9.1 9.1 0 0 1 12 4c6.5 0 10 7 10 7a17.6 17.6 0 0 1-2.16 3.19M6.6 6.6A17.6 17.6 0 0 0 2 11s3.5 7 10 7a9.1 9.1 0 0 0 4.4-1.1" />
+      <path d="M2 2l20 20" />
+      <path d="M14.1 14.1a3 3 0 1 1-4.2-4.2" />
+    </>
+  ),
+  component: (
+    <>
+      <path d="M12 2l4.5 4.5L12 11 7.5 6.5 12 2z" />
+      <path d="M6.5 7.5L11 12l-4.5 4.5L2 12l4.5-4.5z" />
+      <path d="M17.5 7.5L22 12l-4.5 4.5L13 12l4.5-4.5z" />
+      <path d="M12 13l4.5 4.5L12 22l-4.5-4.5L12 13z" />
+    </>
+  ),
+  move: (
+    <>
+      <path d="M12 3v18M3 12h18" />
+      <path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3" />
+    </>
+  ),
+  'rotate-cw': (
+    <>
+      <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
+      <path d="M21 3v5h-5" />
+    </>
+  ),
+  droplet: <path d="M12 2.7l5.7 5.8a8 8 0 1 1-11.4 0L12 2.7z" />,
+  blend: (
+    <>
+      <circle cx="9" cy="12" r="6" />
+      <circle cx="15" cy="12" r="6" />
+    </>
+  ),
+  maximize: (
+    <>
+      <path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3" />
     </>
   ),
 }

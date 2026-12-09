@@ -62,7 +62,7 @@ export function NavRail({
             aria-current={active === item.id ? 'page' : undefined}
             title={compact ? item.label : undefined}
           >
-            <Icon name={item.icon} size={compact ? 24 : 20} />
+            <Icon name={item.icon} size={20} />
             {!compact ? <Text>{item.label}</Text> : <span className="sr-only">{item.label}</span>}
           </button>
         ))}
@@ -98,7 +98,7 @@ export function NavRail({
             aria-current={active === item.id ? 'page' : undefined}
             title={compact ? item.label : undefined}
           >
-            <Icon name={item.icon} size={compact ? 24 : 20} />
+            <Icon name={item.icon} size={20} />
             {!compact ? <Text tone="muted">{item.label}</Text> : <span className="sr-only">{item.label}</span>}
           </button>
         ))}

@@ -7,26 +7,29 @@ import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three/webgpu'
 import { mountStage, type Stage } from '../lib/stage'
 import { makeUniforms, buildPicture, GRID_MAX } from '../lib/shader'
-import { buildFieldProbePicture } from '../lib/field-shader'
+import { buildFieldProbePicture, buildFieldProbeRectPicture } from '../lib/field-shader'
 import { buildMapProbePicture } from '../lib/kinetic-shader'
 import { CYCLE, rasterGlyph } from '../lib/glyphs'
 import {
-  amountFromForce, amountFromSize, applyCurve, autoGain, configFromPreset, createFollowerState, createGainState, glide, globalOf, mixChannels, radiusCells, rateFromSpeed, responseTau, shapeCellSignal, sizeFromSignal, easeControl,
-  type AudioEngine, type CellAudioConfig, type CellAudioDebug, type CellCoord, type FollowerState, type GainState, type ReactionKey,
+  DEFAULT_GLOBAL, glide, radiusCells, rateFromSpeed, responseTau,
+  type AudioEngine, type CellAudioDebug, type CellCoord,
 } from '../lib/audio'
-import { DANCING_DEFAULTS, dancingOf, deltaFor, deltaForEffect, duplicateTargets, modulateDancing, modulationFromConfig, moveSign, spanFor, targetKey, type DancingDelta, type Modulation } from '../lib/modulation'
-import { cellsToEdge, stepOffset } from '../lib/cell-travel'
+import { DANCING_DEFAULTS, dancingOf, modulateDancing } from '../lib/modulation'
 import { gridMetrics } from '../lib/grid-map'
+import { ELEMENT_IDENTITY, resolveElementTransform, type ElementTransform } from '../lib/element-transform'
+import { forwardInkPoint, inkAnchor, inkBBox, inverseInkCentre, panRangeFor, scaleCapFor, scatterInk, type ElementRange, type ScatteredCell, type ScatterTransform } from '../lib/element-resample'
+import { relaxValue, stepDisplayFade, type FadeEntry } from '../lib/element-anim'
 import { createKineticMap, emptyField, groupCenter, groupRadius, kineticPoint, updateKineticMap, type KineticField, type KineticMap } from '../lib/kinetic'
 import { hitTestPackedField } from '../lib/field-hit-test'
 import { contoursToSvg, marchingSquares } from '../lib/marching-squares'
 import { METABALL_PRESETS, metaballCellOverride, metaballStyleForGlyph } from '../lib/metaball-presets'
 import { moveGrid } from '../lib/cell-move'
-import { createPackedCellFrames, packCellFrames, resolveCellFrames, type CellOverride, type GlobalCellDefaults } from '../lib/cell-field'
+import { brushCells } from '../lib/brush-cells'
+import { createPackedCellFrames, packCellFrames, resolveCellFrames, type CellOverride, type EffectiveCell, type GlobalCellDefaults } from '../lib/cell-field'
 import { cellAudioByIdentity } from '../lib/cell-audio'
-import { legacySizeDrive } from '../lib/modulation-drive'
 import { createCellIdentity, moveGridWithIdentity, syncCellIdentities } from '../lib/cell-identity'
-import { compilePresetRows, createPresetRuntime, type CellModulation, type RuntimeFrame } from '../lib/preset-runtime'
+import { compilePresetRows, createPresetRuntime, type RuntimeFrame } from '../lib/preset-runtime'
+import { EMPTY_ANALYSIS } from '../lib/analysis'
 import type { PresetRow } from '../lib/preset-row'
 
 export type FieldDebugSnapshot = {
@@ -35,15 +38,27 @@ export type FieldDebugSnapshot = {
   globals: GlobalCellDefaults
   kinetic: KineticField
   cells: ReturnType<typeof resolveCellFrames>
+  /** T182: the quadrant under the pointer, null outside the grid (hover behaviour checks) */
+  hover?: { x: number; y: number } | null
+  /** T190: display cells carrying the selection/active marker (the A channel of the cell texture) */
+  marks?: string[]
+  /** T161: the animated element transform and how many cells are mid-crossfade */
+  animation?: { scale: number; rotation: number; offsetX: number; offsetY: number; fading: number }
   settings: {
-    outsideFill: number; wrapX: boolean; wrapY: boolean; goopHeight: number; goopDecay: number
-    goopProfileMode: number; joinAttack: number; joinRelease: number; diagonalGoop: boolean
+    outsideFill: number; wrapX: boolean; wrapY: boolean; goopDecay: number
+    diagonalGoop: boolean
   }
 }
+
+export type GridSnapshot = { cols: number; rows: number; values: number[] }
+
+/** T168: a live cell: its stable id and where it sits in the grid. */
+export type CellIdentityEntry = { id: number; x: number; y: number }
 
 export type GridOps = {
   fill: (v: 0 | 1) => void
   invert: () => void
+  snapshot: () => GridSnapshot
 }
 
 type Look = 'custom' | 'paper' | 'night' | 'blueprint' | 'riso' | 'mint'
@@ -51,14 +66,14 @@ type Glyph = 'reference' | 'heart' | 'arrow' | 'smiley' | 'A' | 'S' | 'random' |
 type Props = {
   glyph?: Glyph; columns?: number; rows?: number; presetScale?: boolean; randomDensity?: number; seed?: number; outside?: 'empty' | 'filled' | 'wrap'; fillSpeed?: number
   cornerRadius?: number; innerCorners?: boolean; innerRadius?: number; padding?: number; breathe?: number; breatheRate?: number; cycle?: boolean; cyclePeriod?: number; cycleStagger?: number
-  /** shape SDF: global goop plus the per-cell junction profile and union strength */
-  goop?: number; goopHeight?: number; goopProfile?: number; goopStrength?: number; goopDecay?: number
-  /** T51: modular goop bridge — lateral profile and asymmetric join ramps */
-  goopProfileMode?: 'linear' | 'wave' | 'steps' | 'arc'; joinAttack?: number; joinRelease?: number
+  /** T159: shape SDF goop — `goop` is the force (reach rides on it), `goopProfile` the internal corners */
+  goop?: number; goopProfile?: number
   diagonalGoop?: boolean
   gridlines?: boolean; gridWidth?: number; border?: boolean; borderWidth?: number; lineFollowsInk?: boolean; lineColor?: string; lineOpacity?: number; gridOverInk?: boolean
   /** per-cell base (audio composes over it, never writes it): size 0..1.6, rotation degrees, opacity 0..1 */
   cellSize?: number; cellRotation?: number; cellOpacity?: number
+  /** T152: element-layer base, separate from the per-cell bases above */
+  elementOffsetX?: number; elementOffsetY?: number; elementRotation?: number; elementScale?: number; elementOpacity?: number
   circles?: boolean; circleStroke?: number; circleScale?: number; circleFill?: number; circleFillColor?: string; circleInFilled?: boolean
   look?: Look; inkColor?: string; paperColor?: string; invert?: boolean; grain?: number; grainScale?: number; grainFine?: number; inkGrain?: number; grainAnimate?: boolean
   effect?: 'none' | 'shadow' | 'glow'; effectColor?: string; effectOpacity?: number; effectSize?: number; shadowX?: number; shadowY?: number
@@ -74,7 +89,6 @@ type Props = {
   hud?: boolean; title?: string; subtitle?: string; note?: string; hudColor?: 'auto' | 'light' | 'dark'; hudPosition?: 'bottom-left' | 'top-left' | 'bottom-right' | 'top-right'; hudScale?: number
   showField?: boolean; showCells?: boolean; fps?: boolean
   audioEngine?: AudioEngine | null
-  audioConfig?: CellAudioConfig
   presetRows?: PresetRow[]
   activeRowId?: string | null
   onRowCellsMove?: (rowId: string, cells: CellCoord[]) => void
@@ -82,7 +96,8 @@ type Props = {
   selectedCells?: CellCoord[]
   identitySelectedCells?: CellCoord[]
   onSelectedCellIds?: (ids: number[]) => void
-  onPruneCellOverrides?: (ids: number[]) => void
+  /** T168: every live cell (id + coordinate), so the host can prune overrides and keep a registry. */
+  onPruneCellOverrides?: (cells: CellIdentityEntry[]) => void
   cellOverrides?: ReadonlyMap<number, CellOverride>
   fieldProbe?: boolean
   onFieldDebug?: (debug: FieldDebugSnapshot) => void
@@ -91,18 +106,34 @@ type Props = {
   shapeSelected?: boolean
   debugRing?: boolean
   onCellSelect?: (cell: CellCoord | null) => void
+  /** T162: ctrl+click toggles a cell in the selection cluster (the drag extends it) */
+  onCellToggle?: (cell: CellCoord) => void
+  /** T166: cell mode: the select tool only selects, the cells tool draws/erases. */
+  cellMode?: boolean
+  cellTool?: 'select' | 'cells'
+  /** T168: cells focused from the layers panel (hover), highlighted on the grid */
+  focusCells?: CellCoord[]
+  /** T173: where the ink grid sits on the host, in CSS px (for overlays like the cell picker) */
+  onGridLayout?: (layout: { left: number; top: number; width: number; height: number; cell: number }) => void
   onHoverCell?: (cell: CellCoord | null) => void
   /** bulk grid ops for the inspector Fill/Clear/Invert actions */
   gridRef?: { current: GridOps | null }
   onGroupMove?: (cells: CellCoord[]) => void
   onAudioDebug?: (debug: CellAudioDebug) => void
+  /** T158: the live element ranges (pan per axis, scale cap), pushed only when they change */
+  onElementRange?: (range: ElementRange) => void
+  /** T162: a one-shot grid action from the inspector (Fill / Clear / Invert), applied in the frame */
+  gridAction?: { id: number; action: 'fill' | 'clear' | 'invert' } | null
+  /** seed cells for a read-only clone (preview canvas): same shape as a GridOps snapshot */
+  gridSeed?: GridSnapshot | null
 }
-type RenderProps = Required<Omit<Props, 'audioEngine' | 'audioConfig' | 'presetRows' | 'activeRowId' | 'onRowCellsMove' | 'selectedCell' | 'selectedCells' | 'identitySelectedCells' | 'onSelectedCellIds' | 'onPruneCellOverrides' | 'cellOverrides' | 'fieldProbe' | 'onFieldDebug' | 'svgExportRef' | 'gridRef' | 'selectionEpoch' | 'shapeSelected' | 'debugRing' | 'onCellSelect' | 'onHoverCell' | 'onGroupMove' | 'onAudioDebug'>>
+type RenderProps = Required<Omit<Props, 'audioEngine' | 'presetRows' | 'activeRowId' | 'onRowCellsMove' | 'selectedCell' | 'selectedCells' | 'identitySelectedCells' | 'onSelectedCellIds' | 'onPruneCellOverrides' | 'cellOverrides' | 'fieldProbe' | 'onFieldDebug' | 'svgExportRef' | 'gridRef' | 'gridAction' | 'selectionEpoch' | 'shapeSelected' | 'debugRing' | 'onCellSelect' | 'onCellToggle' | 'onHoverCell' | 'onGroupMove' | 'onAudioDebug' | 'onElementRange' | 'cellMode' | 'cellTool' | 'focusCells' | 'onGridLayout'>>
 const DEFAULTS: RenderProps = {
   glyph: 'reference', columns: 5, rows: 5, presetScale: true, randomDensity: 0.45, seed: 7, outside: 'empty', fillSpeed: 10,
-  cornerRadius: 1, innerCorners: true, innerRadius: 1, padding: 0, breathe: 0, breatheRate: 0.25, cycle: false, cyclePeriod: 4, cycleStagger: 0.5,
+  cornerRadius: 0.5, innerCorners: true, innerRadius: 1, padding: 0, breathe: 0, breatheRate: 0.25, cycle: false, cyclePeriod: 4, cycleStagger: 0.5,
   gridlines: true, gridWidth: 1.2, border: false, borderWidth: 1.6, lineFollowsInk: true, lineColor: '#2c2c2c', lineOpacity: 0.9, gridOverInk: false,
   cellSize: 1, cellRotation: 0, cellOpacity: 1,
+  elementOffsetX: 0, elementOffsetY: 0, elementRotation: 0, elementScale: 1, elementOpacity: 1,
   circles: true, circleStroke: 1.8, circleScale: 1, circleFill: 0, circleFillColor: '#ffffff', circleInFilled: false,
   look: 'custom', inkColor: '#202020', paperColor: '#e8e5e8', invert: false, grain: 0.35, grainScale: 1.5, grainFine: 0.15, inkGrain: 0.08, grainAnimate: false,
   effect: 'none', effectColor: '#000000', effectOpacity: 0.5, effectSize: 24, shadowX: 6, shadowY: -6,
@@ -112,11 +143,9 @@ const DEFAULTS: RenderProps = {
   exposure: 1, tone: 'neutral', vignette: 0.15, vignetteRadius: 0.4, filmGrain: 0.02, dither: 1,
   resolutionScale: 1, pixelRatioCap: 2, framePadding: 6, offsetX: 0, offsetY: 0, zoom: 1, antialias: 0.8,
   hud: false, title: 'quoin // three.js tsl', subtitle: 'modular grid glyphs | realtime, webgpu', note: 'click or drag to draw � shift or right button erases', hudColor: 'auto', hudPosition: 'bottom-left', hudScale: 1,
-  showField: false, showCells: false, fps: false,
-  goop: 0, goopHeight: 0.6, goopProfile: 0.65, goopStrength: 1, goopDecay: 0.35,
-  goopProfileMode: 'linear', joinAttack: 1, joinRelease: 1, diagonalGoop: true,
+  showField: false, showCells: false, fps: false, gridSeed: null,
+  goop: 0, goopProfile: 0.65, diagonalGoop: true,
 }
-const DEFAULT_AUDIO: CellAudioConfig = { ...configFromPreset('level'), enabled: false }
 // A look sets colours (and a few line / effect values) at once; `custom` leaves everything to the controls.
 const LOOKS: Record<Look, Partial<Props>> = {
   custom: {},
@@ -130,6 +159,9 @@ const TONES: Record<string, THREE.ToneMapping> = { neutral: THREE.NeutralToneMap
 const D = Math.PI / 180
 const N = GRID_MAX
 const EMPTY_CELL_OVERRIDES: ReadonlyMap<number, CellOverride> = new Map()
+// T161 animation layer: time constants (seconds) of the transform glide and of the cell crossfade.
+const ELEMENT_GLIDE_TAU = 0.08
+const ELEMENT_FADE_TAU = 0.06
 
 export default function Quoin(raw: Props) {
   const props = { ...DEFAULTS, ...raw }
@@ -138,8 +170,10 @@ export default function Quoin(raw: Props) {
   live.current = props
   // T135: last hovered cell reported to the host (dedupe: one call per cell change).
   const lastHover = useRef<string>('__init__')
-  const selectedRef = useRef<CellCoord | null>(props.selectedCell ?? null)
-  selectedRef.current = props.selectedCell ?? null
+  const selectedRef = useRef<CellCoord[]>([])
+  selectedRef.current = props.selectedCells && props.selectedCells.length > 0
+    ? props.selectedCells
+    : props.selectedCell ? [props.selectedCell] : []
   const debugCb = useRef(props.onAudioDebug)
   debugCb.current = props.onAudioDebug
   const [failed, setFailed] = useState<string | null>(null)
@@ -147,7 +181,9 @@ export default function Quoin(raw: Props) {
 
   useEffect(() => {
     const el = host.current!
-    if (raw.gridRef) {
+    // only the interactive canvas owns the host's grid ops: a read-only preview clone must never
+    // overwrite the ref (it mounts later and would leave Fill/Clear acting on the preview)
+    if (raw.gridRef && props.tool !== 'off') {
       raw.gridRef.current = {
         fill: (v) => {
           for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
@@ -164,6 +200,11 @@ export default function Quoin(raw: Props) {
             pendAt[i] = -1
           }
           userDirty = true
+        },
+        snapshot: () => {
+          const values = new Array<number>(cols * rows).fill(0)
+          for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) values[y * cols + x] = target[idx(x, y)]
+          return { cols, rows, values }
         },
       }
     }
@@ -190,6 +231,7 @@ export default function Quoin(raw: Props) {
     const primitiveTex = floatTexture(packedCells.primitive)
     const junctionTex = floatTexture(packedCells.junction)
     const surfaceTex = floatTexture(packedCells.surface)
+    const motionTex = floatTexture(packedCells.motion)
     const kineticMap: KineticMap = createKineticMap(N)
     updateKineticMap(kineticMap, 5, 5, emptyField())
     const kineticTex = new THREE.DataTexture(kineticMap.data, N, 1, THREE.RGBAFormat, THREE.FloatType)
@@ -224,7 +266,7 @@ export default function Quoin(raw: Props) {
     const heightTex = new THREE.DataTexture(hmData, HM, HM, THREE.RGBAFormat, THREE.UnsignedByteType)
     heightTex.needsUpdate = true
 
-    const U = makeUniforms(tex, heightTex, primitiveTex, junctionTex, surfaceTex, kineticTex)
+    const U = makeUniforms(tex, heightTex, primitiveTex, junctionTex, surfaceTex, kineticTex, motionTex)
     const material = new THREE.MeshBasicNodeMaterial()
     material.colorNode = buildPicture(U)
 
@@ -234,35 +276,44 @@ export default function Quoin(raw: Props) {
     const ease = (u: { value: number }, to: number, k: number) => { u.value += (to - u.value) * k }
     const idx = (x: number, y: number) => y * N + x            // texel index, y from the bottom
     const pruneCellOverrides = () => {
-      const alive: number[] = []
+      const alive: CellIdentityEntry[] = []
       for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
         const id = identity.ids[idx(x, y)]
-        if (id > 0) alive.push(id)
+        if (id > 0) alive.push({ id, x, y })
       }
       live.current.onPruneCellOverrides?.(alive)
     }
 
     let cols = 5, rows = 5, userDirty = false, current: string = props.glyph, cycleIdx = 0, cycleT = 0
     let seenGlyph = '', seenSeed = NaN, seenDensity = NaN, seenScale: boolean | null = null
-    let tone = '', statAt = 0, dragAction = -1, lastCx = NaN, lastCy = NaN, eraseMod = false
+    let seenGridSeed: GridSnapshot | null = null
+    let tone = '', statAt = 0, dragAction = -1, lastCx = NaN, lastCy = NaN
+    let lastGridAction = 0
+    // T162: what a held press keeps doing while dragging: paint a fixed value, toggle per cell, or
+    // extend the selection. `toggleSeen` stops a slow drag from flipping the same cell twice.
+    let dragMode: 'none' | 'paint' | 'toggle' | 'select' = 'none'
+    const toggleSeen = new Set<number>()
     let smX = NaN, smY = NaN
     let clock = 0
-    const follower = createFollowerState()
     const glideAmt = { value: 0 }
-    const gainState = createGainState()
-    // Pulse runs two channels: the attack envelope and the band's sustain, each with its own clamp, so
-    // the hits cannot take the whole range away from the sustained part (and vice versa).
-    const gainAttack = createGainState()
-    const gainSustain = createGainState()
-    // one state per extra modulation, keyed by id: two react-tos never share a follower
     const presetRuntime = createPresetRuntime()
-    const modStates = new Map<string, { follower: FollowerState; gain: GainState; glide: { value: number }; steps: number; lastOnset: number; scopeKey: string; range: number; applied: number }>()
-    const modState = (id: string) => {
-      let s = modStates.get(id)
-      if (!s) { s = { follower: createFollowerState(), gain: createGainState(), glide: { value: 0 }, steps: 0, lastOnset: -1, scopeKey: '', range: 0, applied: 0 }; modStates.set(id, s) }
-      return s
-    }
     let roamPhase = 0, shapePhase = 0
+    // The transform the user actually saw this frame; the pointer uses it so painting/selection maps
+    // back through the same element transform. It is the previous frame by design, like the kinetic map.
+    let elementState: ElementTransform = { ...ELEMENT_IDENTITY }
+    // T157: the element works on displayed cells (the scatter is baked into the packed textures).
+    // The pointer edits the SOURCE cell: this map (display index -> source index, -1 = empty) and
+    // the anchor are one frame stale, exactly like elementState and the packed arrays.
+    let elementAnchorState = { x: 0, y: 0 }
+    let sourceMap = new Int32Array(0)
+    let displayTexel = new Uint8Array(0)
+    // T161: animation layer. `elementSmooth` glides the element transform; `displayFade` keeps the
+    // displayed cells with their fade so a re-landed cell crossfades instead of popping.
+    let elementSmooth = { offsetX: 0, offsetY: 0, rotation: 0, scale: 1, opacity: 1 }
+    let displayFade = new Map<number, FadeEntry<ScatteredCell<EffectiveCell>>>()
+    let lastElementRangeKey = ''
+    let lastLayoutKey = ''
+    let elementWrap = { x: false, y: false }
     let dataMoveX = 0, dataMoveY = 0
     let lastAudioDebug = 0
     let lastFieldDebug = 0
@@ -286,46 +337,101 @@ export default function Quoin(raw: Props) {
     let hitGlobals: GlobalCellDefaults | null = null
     const pointerCell = (cx: number, cy: number): { x: number; y: number } => {
       const point = kineticPoint(cx, cy, cols, rows, kinetic, U.grainAmt.value, kineticMap)
-      const fallback = { x: Math.floor(point.x), y: Math.floor(point.y) }
+      // T157: the packed field holds DISPLAYED cells; the pointer edits the source they carry.
+      const displayToSource = (dx: number, dy: number): { x: number; y: number } => {
+        const gx = Math.floor(dx), gy = Math.floor(dy)
+        if (gx < 0 || gy < 0 || gx >= cols || gy >= rows) return { x: dx, y: dy }
+        const v = sourceMap[gy * cols + gx]
+        if (v >= 0) return { x: v % cols, y: Math.floor(v / cols) }
+        // empty display cell: the base cell that would display here (inverse of the scatter)
+        const src = inverseInkCentre(gx + 0.5, gy + 0.5, {
+          anchorX: elementAnchorState.x, anchorY: elementAnchorState.y,
+          scale: elementState.scale, rotation: elementState.rotation,
+        })
+        return {
+          x: Math.min(cols - 1, Math.max(0, Math.floor(src.x))),
+          y: Math.min(rows - 1, Math.max(0, Math.floor(src.y))),
+        }
+      }
+      const fallback = displayToSource(point.x, point.y)
       if (!hitGlobals) return fallback
-      // Ink selects its nearest visible primitive; empty space falls back to the warped quadrant.
+      // Ink selects its nearest visible primitive; empty space falls back to the inverse quadrant.
       const hit = hitTestPackedField({
         x: point.x, y: point.y, cols, rows, packed: packedCells, globals: hitGlobals,
         outsideFill: live.current.outside === 'filled' ? 1 : 0,
         wrapX: live.current.outside === 'wrap', wrapY: live.current.outside === 'wrap',
-        goopHeight: U.goopHeight.value, goopProfileMode: U.goopProfileMode.value,
-        joinAttack: U.joinAttack.value, joinRelease: U.joinRelease.value,
         diagonalGoop: U.diagonalGoop.value >= 0.5,
         heightmap: { data: hmData, stride: HM, channels: 4 },
       })
-      return hit ? { x: hit.x, y: hit.y } : fallback
+      return hit ? displayToSource(hit.x, hit.y) : fallback
     }
     const paint = (cx: number, cy: number, v: number, brush: number) => {
-      const b = Math.max(1, Math.round(brush)), o = Math.floor((b - 1) / 2)
+      // T184: size counts cells; the pointer position in the quadrant picks axis and side.
       const targetCell = pointerCell(cx, cy)
-      const x0 = targetCell.x - o, y0 = targetCell.y - o
-      for (let y = y0; y < y0 + b; y++) for (let x = x0; x < x0 + b; x++) {
-        if (x < 0 || y < 0 || x >= cols || y >= rows) continue
-        const i = idx(x, y)
+      const cells = brushCells({ x: targetCell.x, y: targetCell.y, fx: cx - Math.floor(cx), fy: cy - Math.floor(cy), size: brush, cols, rows })
+      for (const cell of cells) {
+        const i = idx(cell.x, cell.y)
         if (target[i] !== v) { target[i] = v; flash[i] = 1; userDirty = true }
         pendAt[i] = -1
       }
     }
+    // T162: shift+drag flips each hovered cell once per stroke (draw empty, erase filled).
+    const paintToggle = (cx: number, cy: number, brush: number) => {
+      const targetCell = pointerCell(cx, cy)
+      const cells = brushCells({ x: targetCell.x, y: targetCell.y, fx: cx - Math.floor(cx), fy: cy - Math.floor(cy), size: brush, cols, rows })
+      for (const cell of cells) {
+        const i = idx(cell.x, cell.y)
+        if (toggleSeen.has(i)) continue
+        toggleSeen.add(i)
+        const v = target[i] > 0.5 ? 0 : 1
+        if (target[i] !== v) { target[i] = v; flash[i] = 1; userDirty = true }
+        pendAt[i] = -1
+      }
+    }
+    // T162: the selection is owned by the host (a cluster of cells); the drag only extends it.
+    // T190: the cell a toggle press just flipped is blocked for the rest of the stroke - the drag
+    // extension must not add back the cell the press removed.
+    const selectBlocked = new Set<number>()
+    const selectCells = (cx: number, cy: number, toggle: boolean): { x: number; y: number } | null => {
+      const targetCell = pointerCell(cx, cy)
+      if (targetCell.x < 0 || targetCell.y < 0 || targetCell.x >= cols || targetCell.y >= rows) return null
+      if (toggle) live.current.onCellToggle?.(targetCell)
+      else live.current.onCellSelect?.(targetCell)
+      return targetCell
+    }
 
     // modifier keys, the right button and the exact press position are not in stage.ts's pointer: read
     // them off the same events (the press position decides the drag's action even if the pointer has
-    // already moved on, or been released, by the time the next frame runs)
-    const presses: { x: number; y: number; erase: boolean }[] = []
+    // already moved on, or been released, by the time the next frame runs).
+    // T162: Select is the only tool and it is a brush too: ctrl+left selects cells, right erases,
+    // shift+left toggles per cell, plain left draws on empty and erases on filled.
+    // T166: in cell mode the tool decides: select only selects, cells toggles per cell (right erases).
+    // T190: in cell-select every press is a toggle (add/remove), matching the multi-cell workflow;
+    // a drag extends the cluster and a press outside the grid clears it.
+    // Painting is disabled while the selection is blocking.
+    const presses: { x: number; y: number; erase: boolean; toggle: boolean; select: boolean }[] = []
     const onDown = (e: PointerEvent) => {
-      eraseMod = (e.shiftKey && (live.current.shiftErase ?? true)) || e.button === 2
       const r = el.getBoundingClientRect()
-      presses.push({ x: (e.clientX - r.left) / Math.max(1, r.width), y: 1 - (e.clientY - r.top) / Math.max(1, r.height), erase: eraseMod })
+      const x = (e.clientX - r.left) / Math.max(1, r.width), y = 1 - (e.clientY - r.top) / Math.max(1, r.height)
+      const cellMode = !!live.current.cellMode
+      const cellTool = live.current.cellTool ?? 'select'
+      if (cellMode && cellTool === 'select') {
+        if (e.button !== 0) return
+        presses.push({ x, y, erase: false, toggle: false, select: true })
+      } else if (cellMode && cellTool === 'cells') {
+        if (e.button === 2) presses.push({ x, y, erase: true, toggle: false, select: false })
+        else if (e.button === 0) presses.push({ x, y, erase: false, toggle: true, select: false })
+      } else if (e.button === 0 && (e.ctrlKey || e.metaKey)) presses.push({ x, y, erase: false, toggle: false, select: true })
+      else if (e.button === 2) presses.push({ x, y, erase: true, toggle: false, select: false })
+      else if (e.button === 0) presses.push({ x, y, erase: false, toggle: e.shiftKey, select: false })
     }
-    const onMove = (e: PointerEvent) => { if (e.buttons) eraseMod = (e.shiftKey && (live.current.shiftErase ?? true)) || (e.buttons & 2) !== 0 }
     const onCtx = (e: Event) => e.preventDefault()
-    el.addEventListener('pointerdown', onDown); el.addEventListener('pointermove', onMove); el.addEventListener('contextmenu', onCtx)
+    el.addEventListener('pointerdown', onDown); el.addEventListener('contextmenu', onCtx)
 
     let probeTarget: THREE.RenderTarget | null = null
+    // T154: while the rect probe renders + reads, the frame loop must not rewrite the wrap uniforms.
+    // WebGPU uniform writes are immediate; a frame between render and readback changed the sampled wrap.
+    let probeHold = false
     let probeGeometry: THREE.PlaneGeometry | null = null
     let probeMaterial: THREE.MeshBasicNodeMaterial | null = null
     let probeMapMaterial: THREE.MeshBasicNodeMaterial | null = null
@@ -421,6 +527,62 @@ export default function Quoin(raw: Props) {
             }),
           }
         }
+        // T151 parity probe: the field over an explicit cell-space rect, with the wrap it asks for.
+        // Returns the raw RGBA float buffer; texel (px, py) is the field at
+        // x0 + (px + .5) / size * (x1 - x0), y0 + (1 - (py + .5) / size) * (y1 - y0).
+        const probeRectMaterial = new THREE.MeshBasicNodeMaterial()
+        probeRectMaterial.toneMapped = false
+        ;(window as any).__shapeFieldProbeRect = async (rect: {
+          x0: number; y0: number; x1: number; y1: number; size?: number; wrapX?: boolean; wrapY?: boolean
+        }) => {
+          const size = Math.max(8, Math.min(128, Math.round(rect.size ?? 64)))
+          const target = new THREE.RenderTarget(size, size, {
+            type: THREE.FloatType, format: THREE.RGBAFormat,
+            minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+            depthBuffer: false, stencilBuffer: false,
+          })
+          probeRectMaterial.colorNode = buildFieldProbeRectPicture(U, rect)
+          probeRectMaterial.needsUpdate = true
+          const scene = new THREE.Scene()
+          const quad = new THREE.Mesh(probeGeometry!, probeRectMaterial)
+          quad.frustumCulled = false
+          scene.add(quad)
+          const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 2)
+          camera.position.z = 1
+          const wrapX = rect.wrapX ? 1 : 0, wrapY = rect.wrapY ? 1 : 0
+          const previous = { x: U.wrapX.value, y: U.wrapY.value }
+          probeHold = true
+          U.wrapX.value = wrapX; U.wrapY.value = wrapY
+          try {
+            renderer.setRenderTarget(target)
+            renderer.render(scene, camera)
+            renderer.setRenderTarget(null)
+            // The readback awaits the GPU; keep the wrap frozen until it resolves.
+            const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, size, size) as Float32Array
+            return {
+              size,
+              rect: { x0: rect.x0, y0: rect.y0, x1: rect.x1, y1: rect.y1 },
+              wrapX: Math.max(U.outsideWrap.value, wrapX),
+              wrapY: Math.max(U.outsideWrap.value, wrapY),
+              pixels: Array.from(pixels),
+            }
+          } finally {
+            U.wrapX.value = previous.x; U.wrapY.value = previous.y
+            probeHold = false
+            target.dispose()
+          }
+        }
+        // Where the grid sits on the CSS page: the harness needs it to click cells and to crop shots.
+        ;(window as any).__shapeStageInfo = () => {
+          const r = el.getBoundingClientRect()
+          const p = resolved(live.current)
+          const s = stage.size()
+          const dpr = r.height > 0 ? s.ph / r.height : 1
+          const spill = p.effect !== 'none' ? p.effectSize * dpr + 8 : 0
+          const padPx = Math.max((p.framePadding / 100) * Math.min(s.pw, s.ph), spill)
+          const m = gridMetrics(s.pw, s.ph, cols, rows, padPx, p.zoom, p.offsetX, p.offsetY)
+          return { left: r.left, top: r.top, cssW: r.width, cssH: r.height, pw: s.pw, ph: s.ph, cols, rows, ...m, padPx, zoom: p.zoom }
+        }
       },
       onFrame: (dt, real) => {
         const raw = live.current
@@ -443,17 +605,68 @@ export default function Quoin(raw: Props) {
           if (cycleT >= p.cyclePeriod) { cycleT = 0; cycleIdx = (cycleIdx + 1) % CYCLE.length; current = CYCLE[cycleIdx]; userDirty = false; applyGlyph(current, p.cycleStagger * p.cyclePeriod * 0.5) }
         }
         if (reapply) applyGlyph(current, 0)
+        if (p.gridSeed && p.gridSeed !== seenGridSeed) {
+          seenGridSeed = p.gridSeed
+          const seed = p.gridSeed
+          for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+            const i = idx(x, y)
+            const v = seed.values[y * seed.cols + x] ?? 0
+            target[i] = v
+            fill[i] = v
+            pendAt[i] = -1
+          }
+          userDirty = true
+        }
         U.cols.value = cols; U.rows.value = rows
         U.outsideFill.value = p.outside === 'filled' ? 1 : 0
         U.outsideWrap.value = p.outside === 'wrap' ? 1 : 0
+        // T162: one-shot grid actions from the inspector, applied here where the arrays live.
+        if (p.gridAction && p.gridAction.id !== lastGridAction) {
+          lastGridAction = p.gridAction.id
+          for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+            const i = idx(x, y)
+            const next = p.gridAction.action === 'fill' ? 1 : p.gridAction.action === 'clear' ? 0 : target[i] > 0.5 ? 0 : 1
+            if (target[i] !== next) { target[i] = next; flash[i] = 1; userDirty = true }
+            pendAt[i] = -1
+          }
+        }
 
         // pointer -> cell coordinates (same layout maths as the shader, in physical pixels). The pitch
         // and the origin come from gridMetrics; the kinetic warp is applied on top by kineticCell (T44).
         const { w, h, pw, ph } = stage.size()
-        const short = Math.min(pw, ph), padPx = (p.framePadding / 100) * short
+        // T180: same padding rule as the shader (frame margin, or the effect spill when bigger).
+        const dpr = h > 0 ? ph / h : 1
+        const spillPad = p.effect !== 'none' ? p.effectSize * dpr + 8 : 0
+        const padPx = Math.max((p.framePadding / 100) * Math.min(pw, ph), spillPad)
         const { cellPx, ox, oy } = gridMetrics(pw, ph, cols, rows, padPx, p.zoom, p.offsetX, p.offsetY)
+        // T179: in cell mode the quadrant is exact (like the picker): one cell, no brush square.
+        const brush = live.current.cellMode ? 1 : p.brushSize
+        // T173: the ink grid rectangle in CSS pixels, for overlays (the cell picker) that must line
+        // up with the drawn cells. oy counts from the bottom (the shader's y-up space).
+        const layoutKey = `${w}|${h}|${pw}|${ph}|${cellPx.toFixed(2)}|${ox.toFixed(2)}|${oy.toFixed(2)}|${cols}|${rows}`
+        if (layoutKey !== lastLayoutKey) {
+          lastLayoutKey = layoutKey
+          const sx = w / pw, sy = h / ph
+          live.current.onGridLayout?.({
+            left: ox * sx,
+            top: h - (oy + rows * cellPx) * sy,
+            width: cols * cellPx * sx,
+            height: rows * cellPx * sy,
+            cell: cellPx * sx,
+          })
+        }
         const pt = stage.pointer
-        const cx = (pt.x * pw - ox) / cellPx, cy = (pt.y * ph - oy) / cellPx
+        const pointToCell = (x: number, y: number) => {
+          // T157: the screen shows display cells (the scatter is baked into the packed textures);
+          // the element pan is the only live warp left. pointerCell resolves display -> source.
+          let gx = (x * pw - ox) / cellPx - elementState.offsetX
+          let gy = (y * ph - oy) / cellPx - elementState.offsetY
+          if (elementWrap.x) gx = ((gx % cols) + cols) % cols
+          if (elementWrap.y) gy = ((gy % rows) + rows) % rows
+          return { x: gx, y: gy }
+        }
+        const pointerPoint = pointToCell(pt.x, pt.y)
+        const cx = pointerPoint.x, cy = pointerPoint.y
         const inGrid = pt.inside && cx >= 0 && cy >= 0 && cx < cols && cy < rows
         const hoverCell = pointerCell(cx, cy)
         const hx = hoverCell.x, hy = hoverCell.y
@@ -462,32 +675,56 @@ export default function Quoin(raw: Props) {
           lastHover.current = hoverKey
           live.current.onHoverCell?.(inGrid ? { x: hx, y: hy } : null)
         }
+        // T183: the pointer quadrant is drawn analytically in the shader, so an empty cell
+        // (no packed texel) hovers exactly like a filled one.
+        // T184/T186/T187: the marker is the brush block - a 2D square, concentric on the origin,
+        // the pointer side carrying the extra cell on even sides. Its bounding box goes to the shader.
+        const hoverBrush = brushCells({ x: hx, y: hy, fx: cx - Math.floor(cx), fy: cy - Math.floor(cy), size: brush, cols, rows })
+        const brushXs = hoverBrush.length ? hoverBrush.map((c) => c.x) : [hx]
+        const brushYs = hoverBrush.length ? hoverBrush.map((c) => c.y) : [hy]
+        U.hoverMin.value.set(Math.min(...brushXs), Math.min(...brushYs))
+        U.hoverMax.value.set(Math.max(...brushXs), Math.max(...brushYs))
+        U.hoverOn.value = inGrid ? 1 : 0
         // every press since the last frame (even ones already released): decide the action from the cell
         // under the press itself, paint it, then continue from there to wherever the pointer is now
         const pressed = presses.length > 0
-        if (p.tool === 'select') {
-          for (const pr of presses) {
-            const dx = (pr.x * pw - ox) / cellPx, dy = (pr.y * ph - oy) / cellPx
-            if (dx >= 0 && dy >= 0 && dx < cols && dy < rows) {
-              live.current.onCellSelect?.(pointerCell(dx, dy))
-            }
+        for (const pr of presses) {
+          const local = pointToCell(pr.x, pr.y)
+          const dx = local.x, dy = local.y
+          // T172: a selection press outside the grid drops the cluster (click outside to deselect).
+          if (pr.select && !(dx >= 0 && dy >= 0 && dx < cols && dy < rows)) {
+            dragMode = 'none'
+            live.current.onCellSelect?.(null)
+            continue
           }
-          presses.length = 0
-          dragAction = -1
-        } else {
-          for (const pr of presses) {
-            const dx = (pr.x * pw - ox) / cellPx, dy = (pr.y * ph - oy) / cellPx
+          lastCx = dx; lastCy = dy
+          if (pr.select) {
+            // T190: every select press toggles the pressed cell in the cluster; the drag extends it
+            dragMode = 'select'
+            dragAction = -1
+            toggleSeen.clear()
+            selectBlocked.clear()
+            const at = selectCells(dx, dy, true)
+            if (at) selectBlocked.add(at.y * cols + at.x)
+          } else if (pr.toggle) {
+            // shift+left: flip each hovered cell once per stroke
+            dragMode = 'toggle'
+            dragAction = -1
+            toggleSeen.clear()
+            paintToggle(dx, dy, brush)
+          } else {
+            // plain left: draw on empty / erase on filled, decided at the press; right: erase
             const onGrid = dx >= 0 && dy >= 0 && dx < cols && dy < rows
             const targetCell = pointerCell(dx, dy)
-            const tx = targetCell.x, ty = targetCell.y
-            const base = p.tool === 'draw' ? 1 : p.tool === 'erase' ? 0 : p.tool === 'toggle' ? (onGrid && tx >= 0 && ty >= 0 && tx < cols && ty < rows && target[idx(tx, ty)] > 0.5 ? 0 : 1) : -1
-            dragAction = base < 0 ? -1 : pr.erase ? 1 - base : base
-            lastCx = dx; lastCy = dy
-            if (dragAction >= 0) paint(dx, dy, dragAction, p.brushSize)
+            const filled = onGrid && targetCell.x >= 0 && targetCell.y >= 0 && targetCell.x < cols && targetCell.y < rows && target[idx(targetCell.x, targetCell.y)] > 0.5
+            dragMode = 'paint'
+            dragAction = pr.erase || filled ? 0 : 1
+            toggleSeen.clear()
+            paint(dx, dy, dragAction, brush)
           }
-          presses.length = 0
         }
-        if ((pt.down || pressed) && dragAction >= 0 && pt.inside) {
+        presses.length = 0
+        if ((pt.down || pressed) && dragMode !== 'none' && pt.inside) {
           // Stroke dynamics: smooth eases the stamp toward the pointer
           // (stabiliser), dots skips the drag interpolation entirely.
           if (!Number.isFinite(smX) || !Number.isFinite(smY)) { smX = lastCx; smY = lastCy }
@@ -499,11 +736,20 @@ export default function Quoin(raw: Props) {
           if ((p.strokeMode ?? 'freehand') === 'freehand') {
             // paint along the segment since the last frame so a fast drag leaves no gaps
             const steps = Math.max(1, Math.ceil(Math.hypot(smX - lastCx, smY - lastCy) * 2))
-            for (let s = 1; s <= steps; s++) paint(lastCx + ((smX - lastCx) * s) / steps, lastCy + ((smY - lastCy) * s) / steps, dragAction, p.brushSize)
+            for (let s = 1; s <= steps; s++) {
+              const sx = lastCx + ((smX - lastCx) * s) / steps
+              const sy = lastCy + ((smY - lastCy) * s) / steps
+              if (dragMode === 'paint') paint(sx, sy, dragAction, brush)
+              else if (dragMode === 'toggle') paintToggle(sx, sy, brush)
+              else {
+                const targetCell = pointerCell(sx, sy)
+                if (!selectBlocked.has(targetCell.y * cols + targetCell.x)) selectCells(sx, sy, false)
+              }
+            }
           }
           lastCx = smX; lastCy = smY
         }
-        if (!pt.down) { dragAction = -1; smX = NaN; smY = NaN }
+        if (!pt.down) { dragAction = -1; dragMode = 'none'; smX = NaN; smY = NaN }
 
         // ease every cell: pending preset cells, fill toward target, hover toward the pointer, flash decay
         // ---- the modulated group (T27): the picked cells. The A channel of the cell texture marks the
@@ -516,424 +762,214 @@ export default function Quoin(raw: Props) {
             .flatMap((r) => r.cells)
             .map((c) => [`${c.x}:${c.y}`, c])).values()]
           : null
-        const pick = presetPick ?? (raw.selectedCells && raw.selectedCells.length > 0
-          ? raw.selectedCells
-          : selectedRef.current ? [selectedRef.current] : [])
-        const mark = new Set<string>(pick.map(c => c.x + ':' + c.y))
+        const pick = presetPick ?? selectedRef.current
         const kf = p.fillSpeed >= 30 ? 1 : 1 - Math.exp(-real * p.fillSpeed)
         const kh = 1 - Math.exp(-real * p.hoverEase), kd = Math.exp(-real * 4)
-        let changed = false
+        // T168: cells focused from the layers panel read as hovered, without a pointer over the grid.
+        const focus = new Set((live.current.focusCells ?? []).map((c) => `${c.x}:${c.y}`))
         for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
           const i = idx(x, y)
           if (pendAt[i] >= 0 && clock >= pendAt[i]) { target[i] = pendVal[i]; pendAt[i] = -1 }
           let f = fill[i] + (target[i] - fill[i]) * kf
           if (Math.abs(target[i] - f) < 0.003) f = target[i]
           fill[i] = f
-          const ht = (() => {
-            if (!inGrid) return 0
-            // Brush stamp preview: the same square the paint writes, so the
-            // cursor shows every cell the press will alter. Select stays
-            // single-cell; erase/draw/toggle preview the whole stamp.
-            if (p.tool !== 'draw' && p.tool !== 'erase' && p.tool !== 'toggle') {
-              return x === hx && y === hy ? 1 : 0
-            }
-            const b = Math.max(1, Math.round(p.brushSize)), o = Math.floor((b - 1) / 2)
-            return x >= hx - o && x < hx - o + b && y >= hy - o && y < hy - o + b ? 1 : 0
-          })()
+          const ht = focus.has(`${x}:${y}`) ? 1 : 0
           let hv = hov[i] + (ht - hov[i]) * kh; if (hv < 0.002) hv = 0
           hov[i] = hv
           let fl = flash[i] * kd; if (fl < 0.002) fl = 0
           flash[i] = fl
-          const o = i * 4, r = Math.round(f * 255), g = Math.round(hv * 255), b = Math.round(fl * 255)
-          const a = mark.has(x + ':' + y) ? 255 : 0
-          if (data[o] !== r || data[o + 1] !== g || data[o + 2] !== b || data[o + 3] !== a) { data[o] = r; data[o + 1] = g; data[o + 2] = b; data[o + 3] = a; changed = true }
         }
         const identityChanged = syncCellIdentities(identity, target, fill, cols, rows)
         if (identityChanged) pruneCellOverrides()
-        const identityCells = raw.identitySelectedCells ?? raw.selectedCells ?? (selectedRef.current ? [selectedRef.current] : [])
+        const identityCells = raw.identitySelectedCells ?? raw.selectedCells ?? selectedRef.current
         const identityIds = identityCells.map((c) => c.x >= 0 && c.y >= 0 && c.x < cols && c.y < rows ? identity.ids[idx(c.x, c.y)] : 0)
         const identityKey = identityCells.map((c) => `${c.x}:${c.y}`).join(',') + '|' + identityIds.join(',')
         if (identityKey !== lastIdentitySelection) {
           lastIdentitySelection = identityKey
           raw.onSelectedCellIds?.(identityIds)
         }
-        if (changed) tex.needsUpdate = true
+
+        // T157: the element anchor is the live centre of the base ink bbox; the growth cap stops
+        // the scatter at the grid border. Both come from the fill and identity, recomputed per frame.
+        const elementInkSeeds: { id: number; x: number; y: number; fill: number }[] = []
+        for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+          const i = idx(x, y), id = identity.ids[i]
+          if (id > 0 && fill[i] > 0.001) elementInkSeeds.push({ id, x, y, fill: fill[i] })
+        }
+        const elementAnchor = inkAnchor(elementInkSeeds, cols, rows)
+        const elementBox = inkBBox(elementInkSeeds)
+        const elementScaleCap = elementBox ? scaleCapFor(elementAnchor, elementBox, cols, rows) : 1
+        // T158: the pan ranges follow the shape's own exit; pushed to the panel only on change
+        const panRangeX = panRangeFor(elementInkSeeds, 'x', cols, rows)
+        const panRangeY = panRangeFor(elementInkSeeds, 'y', cols, rows)
+        const elementRangeKey = `${panRangeX[0]},${panRangeX[1]}|${panRangeY[0]},${panRangeY[1]}|${elementScaleCap.toFixed(4)}`
+        if (elementRangeKey !== lastElementRangeKey) {
+          lastElementRangeKey = elementRangeKey
+          live.current.onElementRange?.({ offsetX: panRangeX, offsetY: panRangeY, scaleCap: elementScaleCap })
+        }
 
         // selected-cell (or whole-shape) audio: the analysis runs on the existing frame loop; the
         // scale is then applied as a warp of the grid space, never as a scale of the cell body.
         const audio = raw.audioEngine
-        const audioConfig = raw.audioConfig ?? DEFAULT_AUDIO
-        const selected = selectedRef.current
+        const selected = selectedRef.current[selectedRef.current.length - 1] ?? null
         const presetMods = compilePresetRows(raw.presetRows ?? [])
         const hasRowMod = presetMods.some((m) => m.enabled)
-        const rawMods = hasRowMod ? presetMods : (audioConfig.modulations ?? [])
-        // T75/T82: any enabled whole-shape size row owns the shape target; active-row editing is irrelevant.
-        const shapeOn = !!raw.shapeSelected || rawMods.some(
-          (m) => m.enabled !== false && typeof m.target === 'string' && m.target === 'shape.size',
-        )
+        // AS-11: the row runtime is the only audio path. The legacy #0 chain (audioConfig →
+        // selectedScale/kinetic) is retired here, so there is no second set of modulations and no
+        // fallback that can silently reactivate an old binding.
+        // AS-11: `shape.size` is retired; whole-shape scale is `element.scale`.
+        const shapeOn = !!raw.shapeSelected
         // T46: Cells size uses one centroid bump for the whole picked group. Shape keeps its own field.
         const cellGroup = shapeOn ? null : groupCenter(pick)
         const cellTarget = cellGroup ?? selected
         const selectedFilled = !!selected && selected.x >= 0 && selected.y >= 0 && selected.x < cols && selected.y < rows && fill[idx(selected.x, selected.y)] > 0.5
         // T82: a bound row is an audio target even with no manual selection.
-        const audioActive = !!audio?.ready && (hasRowMod || audioConfig.enabled) && (shapeOn || !!selected || hasRowMod)
+        const audioActive = !!audio?.ready && hasRowMod
         const playing = !!audio?.isPlaying
         if (audio) audio.update(performance.now())        // paused means no signal, not a frozen one: BPM and Snap & Hold keep their last value when
         // the transport stops, and that value would hold the grid deformed.
         const filledCells: CellCoord[] = []
         for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) if (fill[idx(x, y)] > 0.5) filledCells.push({ x, y })
-        const runtimeFrame: RuntimeFrame | null = hasRowMod ? presetRuntime.step({
+        const runtimeFrame: RuntimeFrame = presetRuntime.step({
           rows: raw.presetRows ?? [],
-          reader: audio ?? { value: () => 0, onsetCount: () => 0 },
+          reader: audio ?? { value: () => 0, onsetCount: () => 0, analysis: () => EMPTY_ANALYSIS },
           dt: real,
           audioActive,
           playing,
-          autoGain: audioConfig.autoGain !== false,
+          autoGain: true,
           grid: { cols, rows, filledCells },
-          globalDepth: globalOf(audioConfig).depth,
-          baseDancingScope: dancingOf(audioConfig.effects?.dancing).scope,
-        }) : null
-        if (runtimeFrame) {
-          const activeKeys = new Set(Object.entries(runtimeFrame.cells).filter(([, c]) => c.active).map(([key]) => key))
-          let selectionChanged = false
-          for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
-            const o = idx(x, y) * 4
-            const a = activeKeys.has(`${x}:${y}`) ? 255 : 0
-            if (data[o + 3] !== a) { data[o + 3] = a; selectionChanged = true }
-          }
-          if (selectionChanged) tex.needsUpdate = true
-        }
-        const rawSignal = audioActive && playing && audio ? audio.value(audioConfig.reactTo, { band: audioConfig.band, trigger: audioConfig.trigger, stem: audioConfig.stem }) : 0
-        // Pulse: two sources, two clamps. Each channel is normalised on its own window, then mixed, so a
-        // band that sits at 0.6 while the hits are at 1.0 still moves instead of being flattened by the
-        // hit's range. The blend is already 0..1, so the single-channel auto-gain must not run again.
-        const twoCh = audioConfig.channels
-        let source = rawSignal
-        if (twoCh && audio && audioActive && playing) {
-          const attack = audio.value('pulse-attack')
-          const sustain = audio.value('pulse-sustain')
-          const on = audioConfig.autoGain !== false
-          const aN = on ? autoGain(gainAttack, applyCurve(attack, audioConfig.curve), real) : attack
-          const sN = on ? autoGain(gainSustain, applyCurve(sustain, audioConfig.curve), real) : sustain
-          source = mixChannels(aN, sN, twoCh)
-        }
-        const shapedRaw = audioActive ? shapeCellSignal(source, audioConfig, real, follower) : 0
-        const wv = audioConfig.wave ?? 'sine'
-        // Threshold and steps live in shapeCellSignal, once. Applying the threshold again here squared
-        // the gate � a 0.30 signal with threshold 0.15 came out at 0.12 instead of 0.25 � and the second
-        // `steps` re-quantised onto 1/8 a value already quantised onto 1/7.
-        const shaped = wv === 'saw' ? shapedRaw : wv === 'triangle' ? 1 - Math.abs(2 * shapedRaw - 1) : wv === 'quad' ? (shapedRaw < 0.5 ? 0 : 1) : shapedRaw
-        // Signed range wins over any ceiling: 1 is the reference size, so the far end of the range
-        // sets both the depth (normalised to full force) and the direction (end < 1 shrinks).
-        const curve = applyCurve(shaped, audioConfig.curve)
-        // the track's own range becomes the input range: a flat band still moves 0..1, a constant
-        // signal stays at 0 instead of faking motion
-        const controlled = audioConfig.autoGain === false ? curve : autoGain(gainState, curve, real)
-        const range: [number, number] = audioConfig.range ?? [1, audioConfig.minScale]
-        const size = sizeFromSignal(controlled, range)
-        const force = Math.max(0, Math.min(1, audioConfig.force ?? audioConfig.sensitivity / 100))
-        const glob = globalOf(audioConfig)
-        const amount = audioActive && !hasRowMod ? amountFromSize(size, range[0]) : 0
-        // ---- extra modulations (T22/T49). #0 remains cell.size; extras may target a property or a
-        // numeric Dancing parameter. Effect deltas are composed before Dancing drives the frame.
-        const extras = hasRowMod ? [] : (audioConfig.modulations ?? [])
-        const derived = modulationFromConfig('m0', audioConfig.reactTo, {
-          band: audioConfig.band,
-          response: glob.response,
-          range,
-          force,
-          curve: audioConfig.curve ?? 'linear',
-          channels: audioConfig.channels,
+          baseDancingScope: DANCING_DEFAULTS.scope,
         })
-        // T77: a preset row is authoritative; the legacy #0 cell.size exists only as a fallback when
-        // no row is bound. Otherwise it duplicates cell.size and blocks the very target we want.
-        const allMods = hasRowMod ? presetMods : [derived, ...extras]
-        const conflicts = hasRowMod ? runtimeFrame!.conflicts : duplicateTargets(allMods)
-        const modulations: CellAudioDebug['modulations'] = hasRowMod ? runtimeFrame!.modulations.map((m) => ({ ...m })) : [{
-          id: derived.id, target: targetKey(derived.target), source: derived.source,
-          amount, delta: 0, applied: true,
-        }]
-        const levelKey = (id: string) => (audioConfig.devPreset ?? 'Bass') + ':' + id
-        const driveMod = (m: Modulation, st: ReturnType<typeof modState>) => {
-          const rk = m.source as ReactionKey
-          const src = audio && audioActive && playing ? audio.value(rk, { band: m.reactivity.band }) : 0
-          const shapedM = shapeCellSignal(src, audioConfig, real, st.follower)
-          const curveM = applyCurve(shapedM, m.reactivity.curve)
-          const ctrlM = audioConfig.autoGain === false ? curveM : autoGain(st.gain, curveM, real)
-          const sizeM = sizeFromSignal(ctrlM, m.reactivity.range)
-          const amountM = audioActive ? amountFromSize(sizeM, m.reactivity.range[0]) : 0
-          const forceM = easeControl(m.reactivity.force)
-          const modTau = audioActive && playing ? responseTau(m.reactivity.response) : Math.max(0.35, responseTau(m.reactivity.response))
-          return { amountM, forceM, modTau }
+        // T160: the active set is kept for the display-space texture composition below.
+        const activeKeys = new Set(Object.entries(runtimeFrame.cells).filter(([, c]) => c.active).map(([key]) => key))
+        const modulations: CellAudioDebug['modulations'] = runtimeFrame.modulations.map((m) => ({ ...m }))
+        const conflicts = runtimeFrame.conflicts
+        // T157: the element frame resolves before the ring, so the selection follows the scatter.
+        // Scale is clamped to the live growth cap: the pattern never grows past the grid border.
+        const elementDelta = runtimeFrame.element
+        const elementResolved = resolveElementTransform({
+          offsetX: p.elementOffsetX ?? 0,
+          offsetY: p.elementOffsetY ?? 0,
+          rotation: p.elementRotation ?? 0,
+          scale: p.elementScale ?? 1,
+          opacity: p.elementOpacity ?? 1,
+        }, elementDelta)
+        elementResolved.scale = Math.min(elementResolved.scale, elementScaleCap)
+        // T158: outside the loop wrap the pan lives inside the shape's own exit range
+        const wrapsNext = { x: (elementDelta.wrapX ?? 0) > 0.5, y: (elementDelta.wrapY ?? 0) > 0.5 }
+        if (!wrapsNext.x) elementResolved.offsetX = Math.min(panRangeX[1], Math.max(panRangeX[0], elementResolved.offsetX))
+        if (!wrapsNext.y) elementResolved.offsetY = Math.min(panRangeY[1], Math.max(panRangeY[0], elementResolved.offsetY))
+        // T161: one animation layer over the element transform. The resolved values glide toward
+        // their target with a short exponential (knob jumps, stepped loop rows and audio steps stop
+        // snapping); a wrapping axis glides the short way around. At rest the value lands exactly.
+        const kAnim = 1 - Math.exp(-Math.min(real, 0.1) / ELEMENT_GLIDE_TAU)
+        elementSmooth = {
+          offsetX: relaxValue(elementSmooth.offsetX, elementResolved.offsetX, kAnim, wrapsNext.x ? cols : 0),
+          offsetY: relaxValue(elementSmooth.offsetY, elementResolved.offsetY, kAnim, wrapsNext.y ? rows : 0),
+          rotation: relaxValue(elementSmooth.rotation, elementResolved.rotation, kAnim, 360),
+          scale: relaxValue(elementSmooth.scale, elementResolved.scale, kAnim),
+          opacity: elementResolved.opacity,
         }
-        const danceDeltas: DancingDelta = {}
-        for (const m of extras) {
-          if (typeof m.target === 'string' || m.target.effect !== 'dancing') continue
-          const st = modState(levelKey(m.id))
-          const key = targetKey(m.target)
-          const blocked = conflicts.includes(key)
-          const { amountM, forceM, modTau } = driveMod(m, st)
-          let delta = 0
-          let applied = false
-          if (m.enabled !== false && !blocked) {
-            delta = deltaForEffect(m.target, amountM, forceM, m.ceiling)
-            st.glide.value = glide(st.glide.value, delta, Math.min(real, 1 / 30), modTau)
-            delta = st.glide.value
-            const param = m.target.param as keyof DancingDelta
-            danceDeltas[param] = (danceDeltas[param] ?? 0) + delta
-            applied = true
-          }
-          modulations.push({ id: m.id, target: key, source: m.source, amount: amountM, delta, applied })
+        // T190: source -> display index under the LIVE element transform. The scatter is baked into
+        // the texture, the pan is a shader uniform, so the index the shader reads must include it
+        // (wrapped like the pointer). Shared by the selection marker and the audio ring.
+        const displayIndexOf = (sourceX: number, sourceY: number): { x: number; y: number } | null => {
+          const point = forwardInkPoint(sourceX, sourceY, {
+            anchorX: elementAnchor.x, anchorY: elementAnchor.y,
+            scale: elementSmooth.scale, rotation: elementSmooth.rotation,
+          })
+          let gx = point.x + elementSmooth.offsetX
+          let gy = point.y + elementSmooth.offsetY
+          if (wrapsNext.x) gx = ((gx % cols) + cols) % cols
+          if (wrapsNext.y) gy = ((gy % rows) + rows) % rows
+          const x = Math.floor(gx), y = Math.floor(gy)
+          return x < 0 || y < 0 || x >= cols || y >= rows ? null : { x, y }
         }
-        // global power layer: eased force x depth ceiling, then the final glide. Without it a
-        // control at 1 multiplied the raw signal and the grid snapped instead of modulating.
-        // ---- Dancing owns four numeric parameters plus manual scope (T23/T49). Defaults equal the
-        // old globals; audio deltas compose over them and clamp in the parameter's own unit.
-        const dancingBase = dancingOf(audioConfig.effects?.dancing)
-        const dancing = hasRowMod ? modulateDancing(dancingBase, runtimeFrame!.dancing) : modulateDancing(dancingBase, danceDeltas)
-        const danceOn = hasRowMod ? runtimeFrame!.dancingEnabled || dancingBase.enabled : dancing.enabled
-        const danceScope = hasRowMod ? runtimeFrame!.dancingScope : dancing.scope
-        // T44: the shape size drives the kinetic grid; no uniform scales the whole grid any more, so the
-        // frame and the cell pitch stay put and only the quadrants redistribute.
-        // Response: the effect's own glide wins when set; glob.response stays the fallback.
-        const danceResponse = audioConfig.effects?.dancing?.response != null || danceDeltas.response !== undefined ? dancing.response : glob.response
-        const goalAmt = audioActive ? (hasRowMod ? runtimeFrame!.dancingDrive : amountFromForce(amount, force, glob.depth)) : 0
+        const ringCell = cellTarget ? displayIndexOf(cellTarget.x, cellTarget.y) : null        // Dancing owns four numeric parameters plus manual scope. Its base is the effect default; the
+        // rows only contribute deltas. There is no second (legacy) modulation set to merge here.
+        const dancingBase = dancingOf(null)
+        const dancing = modulateDancing(dancingBase, runtimeFrame.dancing)
+        const danceOn = runtimeFrame.dancingEnabled || dancingBase.enabled
+        const danceScope = runtimeFrame.dancingScope
+        const goalAmt = audioActive && playing ? runtimeFrame.dancingDrive : 0
         // Response smooths the signal; a pause (or losing the target) uses a longer return so the
         // grid settles instead of snapping back at the envelope's release speed.
-        const glideTau = audioActive && playing ? responseTau(danceResponse) : Math.max(0.35, responseTau(danceResponse))
+        const glideTau = audioActive && playing ? responseTau(dancing.response) : Math.max(0.35, responseTau(dancing.response))
         glideAmt.value = glide(glideAmt.value, goalAmt, Math.min(real, 1 / 30), glideTau)
         const signed = Math.max(-1, Math.min(1, glideAmt.value))
-        const cellScale = hasRowMod ? 1 : (audioActive ? size : 1)
-        if (!audioActive) follower.value = 0
-        if (cellTarget) U.selectedCell.value.set(cellTarget.x, cellTarget.y)
+        if (ringCell) U.selectedCell.value.set(ringCell.x, ringCell.y)
         else U.selectedCell.value.set(-1, -1)
         U.selectedOn.value = cellTarget ? 1 : 0
         U.shapeOn.value = shapeOn ? 1 : 0
-        U.selectedScale.value = cellScale
         // scope decides what the effect may move: the space warp (shape), the cells' grain, or both
-        // T45/T46: on Cells the size amount drives the same kinetic grid. One cell is local; a group
-        // uses its centroid and a derived radius that covers every pick. The pointer mirrors `level`.
-        const legacyDrive = legacySizeDrive({ hasRowMod, shapeOn, audioActive, amount })
-        const cellSizeAmt = cellTarget ? legacyDrive.cell : 0
         const danceAmount = !danceOn ? 0 : danceScope === 'cells' ? 0 : signed
-        U.audioAmt.value = Math.max(danceAmount, cellSizeAmt)
-        // grain has its own amount: the cells scope moves the per-cell grain, not the warp, so gating it
-        // with the warp amount made scope=cells do nothing at all
-        U.grainAmt.value = !danceOn ? 0 : audioActive && danceScope !== 'shape' ? Math.abs(signed) : 0
+        U.audioAmt.value = danceAmount
+        // grain has its own amount: the cells scope moves the per-cell grain, not the warp
+        U.grainAmt.value = !danceOn ? 0 : audioActive && playing && danceScope !== 'shape' ? Math.abs(signed) : 0
         U.ringOn.value = raw.debugRing ? 1 : 0
         // the shape reads the same amount with its own spatial analysis (noisy-OR in the shader)
-        const shapeAmt = danceOn && audioActive && shapeOn && danceScope !== 'cells' ? Math.abs(signed) : 0
-        const bandLevel = audioActive && playing && !hasRowMod ? Math.max(0, Math.min(1, audio!.value('low-freq'))) : 0
-        const bandAmt = bandLevel * force
-        // T44: the size amount feeds the kinetic grid (all cells in Shape mode). The noisy field makes the
-        // shrink non-uniform, which is what the map needs: a uniform amount cancels out in the compensation.
-        const sizeAmt = legacyDrive.shape
-        U.shapeAmt.value = Math.max(shapeAmt, sizeAmt)
-        U.bandAmt.value = bandAmt
-        // radius: the effect's parameter scales the existing curve (default 1.5 = unchanged), then the
-        // global scatter still caps it � the ceiling belongs to the power layer, not to the effect
-        const radiusBase = audioActive ? radiusCells(signed, bandLevel, glob.scatter) : radiusCells(0, 0, glob.scatter)
-        const effectRadius = Math.min(0.9 + 2.1 * glob.scatter, radiusBase * (dancing.radius / 1.5))
+        const shapeAmt = danceOn && audioActive && playing && shapeOn && danceScope !== 'cells' ? Math.abs(signed) : 0
+        U.shapeAmt.value = shapeAmt
+        U.bandAmt.value = 0
+        // radius: the effect's parameter scales the existing curve, then the global scatter caps it
+        const radiusBase = audioActive ? radiusCells(signed, 0, DEFAULT_GLOBAL.scatter) : radiusCells(0, 0, DEFAULT_GLOBAL.scatter)
+        const effectRadius = Math.min(0.9 + 2.1 * DEFAULT_GLOBAL.scatter, radiusBase * (dancing.radius / 1.5))
         // Group coverage is geometry, not extra power: it may exceed the scatter cap so every picked
         // cell stays inside the bump. A single pick returns exactly effectRadius.
         U.radiusCells.value = cellGroup ? groupRadius(pick, cellGroup, effectRadius) : effectRadius
         // grain: the effect owns it; the global scatter is the ceiling
-        U.scatter.value = danceOn && audioActive && danceScope !== 'shape' ? Math.min(glob.scatter, dancing.grain) : 0
-        U.roamSeed.value = audioConfig.roamSeed ?? 0
+        U.scatter.value = danceOn && audioActive && playing && danceScope !== 'shape' ? Math.min(DEFAULT_GLOBAL.scatter, dancing.grain) : 0
+        U.roamSeed.value = 0
         // phase integration: the rate is a multiplier of dt, never of absolute time
-        const roamRate = (audioConfig.roamSpeed ?? 1) * rateFromSpeed(glob.speed) * (dancing.speed / DANCING_DEFAULTS.speed) * (1 + 0.55 * bandAmt * (audioConfig.roamBand ?? 0.5))
+        const roamRate = rateFromSpeed(DEFAULT_GLOBAL.speed) * (dancing.speed / DANCING_DEFAULTS.speed)
         U.roamPhase.value = roamPhase
         U.shapePhase.value = shapePhase
         if (!still) {
           roamPhase += real * p.speed * 0.8 * roamRate
           shapePhase += real * p.speed * 0.55
         }
-        // Property extras are applied on top of their base value. One binding per target: an extra
-        // that duplicates #0 is dropped and reported. Effect rows were already composed above.
-        let shapeSizeAmount = 0
-        let shapePadDelta = 0
-        let shapeRadiusDelta = 0
-        let shapeInnerDelta = 0
-        let padDelta = 0
-        let lineDelta = 0
-        let goopDelta = 0
-        let goopHeightDelta = 0
-        let goopProfileDelta = 0
-        let goopStrengthDelta = 0
-        let goopDecayDelta = 0
-        let joinAttackDelta = 0
-        let joinReleaseDelta = 0
-        let cellOffX = 0
-        let cellOffY = 0
-        let cellScaleDelta = 0
+        // Property deltas come from the row runtime only. Cell deltas are packed per identity; shape
+        // and dancing deltas are composed here. There is no legacy #0 term to merge.
+        let shapePadDelta = runtimeFrame.properties['shape.padding']
+        let shapeRadiusDelta = runtimeFrame.properties['shape.cornerRadius']
+        let shapeInnerDelta = runtimeFrame.properties['shape.innerRadius']
+        let lineDelta = runtimeFrame.properties['grid.lineWidth']
+        let goopDelta = runtimeFrame.properties['shape.goop']
+        let goopProfileDelta = runtimeFrame.properties['shape.goopProfile']
+        const cellOffX = 0
+        const cellOffY = 0
+        // HUD aggregate only: the real per-cell values travel in the runtime frame.
         let cellRotDelta = 0
-        let cellAlphaDelta = 0
-        let cellRadiusDelta = 0
-        let cellInnerDelta = 0
-        let cellRoundnessDelta = 0
-        let cellAspectDelta = 0
-        let cellGoopDiameterDelta = 0
-        let cellGoopForceDelta = 0
-        let cellGoopDecayDelta = 0
-        let cellPinchDelta = 0
-        let dataDx = 0
-        let dataDy = 0
-        let wrapX = false
-        let wrapY = false
-        // T48: offset movement is data-space. Shape and `motion: whole` move every filled cell;
-        // Cells moves the picked group. The destination grid becomes the SDF/goop source of truth.
-        const moveWhole = shapeOn || extras.some(m => m.enabled !== false && typeof m.target === 'string' && (m.target === 'cell.offsetX' || m.target === 'cell.offsetY') && m.motion === 'whole')
-        const groupCells: CellCoord[] = moveWhole
-          ? (() => {
-              const out: CellCoord[] = []
-              for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) if (fill[idx(x, y)] > 0.5) out.push({ x, y })
-              return out
-            })()
-          : pick
-        const shapeMaxX = cols - 1
-        const shapeMaxY = rows - 1
-        const offMaxX = moveWhole ? shapeMaxX : groupCells.length > 0 ? Math.min(...groupCells.map(c => cellsToEdge(c.x, cols, 1))) : 0
-        const offMaxY = moveWhole ? shapeMaxY : groupCells.length > 0 ? Math.min(...groupCells.map(c => cellsToEdge(c.y, rows, 1))) : 0
-        const offMinX = moveWhole ? shapeMaxX : groupCells.length > 0 ? Math.min(...groupCells.map(c => cellsToEdge(c.x, cols, -1))) : 0
-        const offMinY = moveWhole ? shapeMaxY : groupCells.length > 0 ? Math.min(...groupCells.map(c => cellsToEdge(c.y, rows, -1))) : 0
-        // per-level state: the same modulation id can exist on two levels (copy/paste), and their
-        // glide/steps must not be shared.
-        for (const m of extras) {
-          if (typeof m.target !== 'string') continue
-          const st = modState(levelKey(m.id))
-          const key = targetKey(m.target)
-          const blocked = conflicts.includes(key)
-          const { amountM, forceM, modTau } = driveMod(m, st)
-          let delta = 0
-          let applied = false
-          if (m.enabled !== false && !blocked && typeof m.target === 'string') {
-            const isMove = m.target === 'cell.offsetX' || m.target === 'cell.offsetY'
-            if (isMove) {
-              // T48: every onset translates the grid data. The range is frozen for this selection,
-              // so stop/pingpong keep their original edge rule after the picked coordinates move.
-              const onsets = audio ? audio.onsetCount(m.source as ReactionKey) : 0
-              const isY = m.target === 'cell.offsetY'
-              const sign = moveSign(isY ? 'y' : 'x', m.direction)
-              const maxForward = isY ? offMaxY : offMaxX
-              const maxBack = isY ? offMinY : offMinX
-              const scopeKey = `${moveWhole ? 'shape' : 'cells'}:${raw.selectionEpoch ?? 0}:${groupCells.length}:${cols}:${rows}:${m.direction ?? 'right'}:${m.edge ?? 'stop'}`
-              if (st.scopeKey !== scopeKey) {
-                st.scopeKey = scopeKey
-                st.steps = 0
-                st.lastOnset = onsets
-                st.glide.value = 0
-                st.applied = 0
-                st.range = sign > 0 ? maxForward : maxBack
-              }
-              if (onsets < st.lastOnset) { st.steps = 0; st.glide.value = 0; st.applied = 0; st.lastOnset = onsets }
-              if (st.lastOnset < 0) st.lastOnset = onsets
-              else if (onsets > st.lastOnset) { st.steps += Math.min(3, onsets - st.lastOnset); st.lastOnset = onsets }
-              const span = spanFor(m.target, m.ceiling, st.range)
-              const range = span ? span[1] : st.range
-              const count = isY ? rows : cols
-              const edge = m.edge ?? 'stop'
-              const target = Math.round(sign * stepOffset(st.steps, range, count, edge))
-              delta = target - st.applied
-              st.applied = target
-              if (isY) dataDy += delta
-              else dataDx += delta
-              if (edge === 'loop') { if (isY) wrapY = true; else wrapX = true }
-              applied = true
-            } else {
-              const span = spanFor(m.target, m.ceiling, offMaxX)
-              delta = deltaFor(m.target, amountM, forceM, span)
-              st.glide.value = glide(st.glide.value, delta, Math.min(real, 1 / 30), modTau)
-              delta = st.glide.value
-            }
-            if (m.target === 'shape.size') {
-              // T75: whole-shape size rides the same kinetic grid as the manual Size control.
-              const goal = amountFromForce(amountM, forceM, glob.depth)
-              st.glide.value = glide(st.glide.value, goal, Math.min(real, 1 / 30), modTau)
-              shapeSizeAmount = Math.max(shapeSizeAmount, st.glide.value)
-              delta = st.glide.value
-              applied = true
-            }
-            else if (m.target === 'shape.padding') { shapePadDelta += delta; applied = true }
-            else if (m.target === 'shape.cornerRadius') { shapeRadiusDelta += delta; applied = true }
-            else if (m.target === 'shape.innerRadius') { shapeInnerDelta += delta; applied = true }
-            else if (m.target === 'shape.goopHeight') { goopHeightDelta += delta; applied = true }
-            else if (m.target === 'shape.goopProfile') { goopProfileDelta += delta; applied = true }
-            else if (m.target === 'shape.goopStrength') { goopStrengthDelta += delta; applied = true }
-            else if (m.target === 'shape.goopDecay') { goopDecayDelta += delta; applied = true }
-            else if (m.target === 'shape.joinAttack') { joinAttackDelta += delta; applied = true }
-            else if (m.target === 'shape.joinRelease') { joinReleaseDelta += delta; applied = true }
-            else if (m.target === 'cell.padding') { padDelta += delta; applied = true }
-            else if (m.target === 'grid.lineWidth') { lineDelta += delta; applied = true }
-            else if (m.target === 'shape.goop') { goopDelta += delta; applied = true }
-            else if (m.target === 'cell.size') { cellScaleDelta += delta; applied = true }
-            else if (m.target === 'cell.scale') { cellScaleDelta += delta; applied = true }
-            else if (m.target === 'cell.rotation') { cellRotDelta += delta; applied = true }
-            else if (m.target === 'cell.opacity') { cellAlphaDelta += delta; applied = true }
-            else if (m.target === 'cell.cornerRadius') { cellRadiusDelta += delta; applied = true }
-            else if (m.target === 'cell.roundness') { cellRoundnessDelta += delta; applied = true }
-            else if (m.target === 'cell.aspect') { cellAspectDelta += delta; applied = true }
-            else if (m.target === 'cell.innerRadius') { cellInnerDelta += delta; applied = true }
-            else if (m.target === 'cell.goopDiameter' || m.target === 'cell.attractionRange') { cellGoopDiameterDelta += delta; applied = true }
-            else if (m.target === 'cell.goopForce' || m.target === 'cell.orthoAttraction' || m.target === 'cell.diagAttraction') { cellGoopForceDelta += delta; applied = true }
-            else if (m.target === 'cell.goopDecay') { cellGoopDecayDelta += delta; applied = true }
-            else if (m.target === 'cell.bridgePinch') { cellPinchDelta += delta; applied = true }
-          }
-          modulations.push({ id: m.id, target: key, source: m.source, amount: amountM, delta, applied, steps: st.steps })
+        const groupCells: CellCoord[] = pick
+        for (const cell of Object.values(runtimeFrame.cells)) cellRotDelta += cell.rotationDelta
+        // T157: the element frame was resolved above; the scatter bakes scale/rotation into the
+        // packed display cells and the shader only takes the pan. Never written into fill/target.
+        U.elementOffset.value.set(elementSmooth.offsetX, elementSmooth.offsetY)
+        U.elementOpacity.value = elementResolved.opacity
+        U.elementGridOffset.value.set(elementDelta.gridOffsetX ?? 0, elementDelta.gridOffsetY ?? 0)
+        const nextWrap = { x: (elementDelta.wrapX ?? 0) > 0.5, y: (elementDelta.wrapY ?? 0) > 0.5 }
+        U.elementWrap.value.set(nextWrap.x ? 1 : 0, nextWrap.y ? 1 : 0)
+        // T151: the field samples and clips per axis; the loop edge is the per-axis part, the canvas
+        // mode stays in `outsideWrap`. No wrap keeps the old rounded-box clip untouched.
+        if (!probeHold) {
+          U.wrapX.value = nextWrap.x ? 1 : 0
+          U.wrapY.value = nextWrap.y ? 1 : 0
         }
-        if (hasRowMod && runtimeFrame) {
-          shapeSizeAmount = runtimeFrame.properties['shape.size']
-          shapePadDelta = runtimeFrame.properties['shape.padding']
-          shapeRadiusDelta = runtimeFrame.properties['shape.cornerRadius']
-          shapeInnerDelta = runtimeFrame.properties['shape.innerRadius']
-          goopDelta = runtimeFrame.properties['shape.goop']
-          goopHeightDelta = runtimeFrame.properties['shape.goopHeight']
-          goopProfileDelta = runtimeFrame.properties['shape.goopProfile']
-          goopStrengthDelta = runtimeFrame.properties['shape.goopStrength']
-          goopDecayDelta = runtimeFrame.properties['shape.goopDecay']
-          joinAttackDelta = runtimeFrame.properties['shape.joinAttack']
-          joinReleaseDelta = runtimeFrame.properties['shape.joinRelease']
-          lineDelta = runtimeFrame.properties['grid.lineWidth']
-          for (const cell of Object.values(runtimeFrame.cells)) {
-            padDelta += cell.paddingDelta
-            cellScaleDelta += cell.scaleDelta
-            cellRotDelta += cell.rotationDelta
-            cellAlphaDelta += cell.alphaDelta
-            cellRadiusDelta += cell.radiusDelta
-            cellInnerDelta += cell.innerRadiusDelta
-          }
-        }
+        U.elementGridWrap.value.set((elementDelta.gridWrapX ?? 0) > 0.5 ? 1 : 0, (elementDelta.gridWrapY ?? 0) > 0.5 ? 1 : 0)
+        elementWrap = nextWrap
         // T88: freeze audio deltas against stable ids before movement rewrites coordinates.
         const idAt = (key: string): number => {
           const [x, y] = key.split(':').map(Number)
           return x >= 0 && y >= 0 && x < cols && y < rows ? identity.ids[idx(x, y)] : 0
         }
-        let audioByIdentity: ReturnType<typeof cellAudioByIdentity> = new Map()
-        if (hasRowMod && runtimeFrame) {
-          audioByIdentity = cellAudioByIdentity(runtimeFrame.cells, idAt)
-        } else if (groupCells.length) {
-          const fallback: Record<string, CellModulation> = {}
-          const value: CellModulation = {
-            scaleDelta: cellScaleDelta, rotationDelta: cellRotDelta, alphaDelta: cellAlphaDelta,
-            radiusDelta: cellRadiusDelta, innerRadiusDelta: cellInnerDelta, paddingDelta: padDelta,
-            roundnessDelta: cellRoundnessDelta, aspectDelta: cellAspectDelta,
-            goopDiameterDelta: cellGoopDiameterDelta, goopForceDelta: cellGoopForceDelta,
-            goopDecayDelta: cellGoopDecayDelta, bridgePinchDelta: cellPinchDelta,
-            active: cellScaleDelta !== 0 || cellRotDelta !== 0 || cellAlphaDelta !== 0 || cellRadiusDelta !== 0 ||
-              cellInnerDelta !== 0 || padDelta !== 0 || cellRoundnessDelta !== 0 || cellAspectDelta !== 0 ||
-              cellGoopDiameterDelta !== 0 || cellGoopForceDelta !== 0 || cellGoopDecayDelta !== 0 || cellPinchDelta !== 0,
-          }
-          for (const cell of groupCells) fallback[`${cell.x}:${cell.y}`] = { ...value }
-          audioByIdentity = cellAudioByIdentity(fallback, idAt)
-        }
+        const audioByIdentity = cellAudioByIdentity(runtimeFrame.cells, idAt)
 
-        // T75: the row's whole-shape target is authoritative for the grid warp.
-        if (shapeSizeAmount !== 0 && Math.abs(shapeSizeAmount) > Math.abs(U.shapeAmt.value)) U.shapeAmt.value = shapeSizeAmount
         // Publish the exact map used by the next presented frame and by pointer hit testing.
         kinetic = {
           shapeAmt: U.shapeAmt.value,
           level: U.audioAmt.value,
           selectedOn: U.selectedOn.value,
-          selected: cellTarget ? { x: cellTarget.x, y: cellTarget.y } : { x: 0, y: 0 },
+          selected: cellTarget && ringCell ? { x: ringCell.x, y: ringCell.y } : { x: 0, y: 0 },
           radiusCells: U.radiusCells.value,
           scatter: U.scatter.value,
           roamSeed: U.roamSeed.value,
@@ -942,79 +978,38 @@ export default function Quoin(raw: Props) {
         }
         updateKineticMap(kineticMap, cols, rows, kinetic)
         kineticTex.needsUpdate = true
-        const modOrder = new Map(allMods.map((m, i) => [m.id, i]))
-        modulations.sort((a, b) => (modOrder.get(a.id) ?? 99) - (modOrder.get(b.id) ?? 99))
-        // T48: commit the composed integer step to the grid before the SDF reads it. Static ink at
-        // the destination is preserved; the selection follows the translated cells.
-        if (dataDx !== 0 || dataDy !== 0) {
-          const move = { dx: dataDx, dy: dataDy, wrapX, wrapY }
-          const nextTarget = moveGridWithIdentity(target, identity, cols, rows, groupCells, move)
-          const nextFill = moveGrid(fill, cols, rows, groupCells, move, N)
+        // Grid moves are emitted only by legacy-free movement rows. Element offsets never write the grid.
+        for (const move of runtimeFrame.moves) {
+          const nextTarget = moveGridWithIdentity(target, identity, cols, rows, move.cells, { dx: move.dx, dy: move.dy, wrapX: move.wrapX, wrapY: move.wrapY })
+          const nextFill = moveGrid(fill, cols, rows, move.cells, { dx: move.dx, dy: move.dy, wrapX: move.wrapX, wrapY: move.wrapY }, N)
           target.set(nextTarget.values)
           identity.ids = nextTarget.ids
-          pruneCellOverrides()
           fill.set(nextFill.values)
-          dataMoveX += dataDx
-          dataMoveY += dataDy
-          pendAt.fill(-1)
-          pendVal.fill(0)
-          hov.fill(0)
-          flash.fill(0)
-          userDirty = true
-          tex.needsUpdate = true
-          if (!moveWhole) live.current.onGroupMove?.(nextFill.moved)
+          dataMoveX += move.dx; dataMoveY += move.dy
+          pendAt.fill(-1); pendVal.fill(0); hov.fill(0); flash.fill(0)
+          userDirty = true; tex.needsUpdate = true
         }
-        if (hasRowMod && runtimeFrame) {
-          for (const move of runtimeFrame.moves) {
-            const nextTarget = moveGridWithIdentity(target, identity, cols, rows, move.cells, { dx: move.dx, dy: move.dy, wrapX: move.wrapX, wrapY: move.wrapY })
-            const nextFill = moveGrid(fill, cols, rows, move.cells, { dx: move.dx, dy: move.dy, wrapX: move.wrapX, wrapY: move.wrapY }, N)
-            target.set(nextTarget.values)
-            identity.ids = nextTarget.ids
-            fill.set(nextFill.values)
-            dataMoveX += move.dx; dataMoveY += move.dy
-            pendAt.fill(-1); pendVal.fill(0); hov.fill(0); flash.fill(0)
-            userDirty = true; tex.needsUpdate = true
-          }
-          for (const [rowId, selection] of Object.entries(runtimeFrame.selections)) {
-            live.current.onRowCellsMove?.(rowId, selection)
-          }
+        for (const [rowId, selection] of Object.entries(runtimeFrame.selections)) {
+          live.current.onRowCellsMove?.(rowId, selection)
         }
-        // composition: sums, then a clamp. The loop adds deltas from several modulations; the clamp keeps
-        // every uniform inside the target's own span even if a ceiling or a level is edited mid-flight.
-        // Offset uniforms stay at zero: movement now lives in the grid data, not in the ink pass.
-        cellOffX = 0
-        cellOffY = 0
-        cellScaleDelta = Math.min(1, Math.max(-0.6, cellScaleDelta))
+        // Composition clamp: every shape delta stays inside the target's own span even if the row
+        // value is edited mid-flight. Cell deltas are clamped by the packed cell resolver.
         cellRotDelta = Math.min(180, Math.max(-180, cellRotDelta))
-        cellAlphaDelta = Math.min(1, Math.max(0, cellAlphaDelta))
-        cellRadiusDelta = Math.min(0.5, Math.max(-0.5, cellRadiusDelta))
-        cellInnerDelta = Math.min(0.5, Math.max(-0.5, cellInnerDelta))
         goopDelta = Math.min(1, Math.max(-1, goopDelta))
-        goopHeightDelta = Math.min(1, Math.max(-1, goopHeightDelta))
         goopProfileDelta = Math.min(1, Math.max(-1, goopProfileDelta))
-        goopStrengthDelta = Math.min(1, Math.max(-1, goopStrengthDelta))
-        goopDecayDelta = Math.min(1, Math.max(-1, goopDecayDelta))
-        joinAttackDelta = Math.min(1, Math.max(-1, joinAttackDelta))
-        joinReleaseDelta = Math.min(1, Math.max(-1, joinReleaseDelta))
         shapePadDelta = Math.min(0.3, Math.max(0, shapePadDelta))
         shapeRadiusDelta = Math.min(0.5, Math.max(-0.5, shapeRadiusDelta))
         shapeInnerDelta = Math.min(0.5, Math.max(-0.5, shapeInnerDelta))
         // shape SDF comes from the inspector (Controls -> Glyph); the modulation adds to it
         U.goop.value = Math.max(0, Math.min(1, (p.goop ?? 0) + goopDelta))
         U.diagonalGoop.value = p.diagonalGoop ? 1 : 0
-        U.goopHeight.value = Math.max(0, Math.min(1, (p.goopHeight ?? 0.6) + goopHeightDelta))
         U.goopProfile.value = Math.max(0, Math.min(1, (p.goopProfile ?? 0.65) + goopProfileDelta))
-        U.goopStrength.value = Math.max(0, Math.min(1, (p.goopStrength ?? 1) + goopStrengthDelta))
-        U.goopDecay.value = Math.max(0, Math.min(1, (p.goopDecay ?? 0.35) + goopDecayDelta))
-        U.goopProfileMode.value = ({ linear: 0, wave: 1, steps: 2, arc: 3 } as const)[p.goopProfileMode] ?? 0
-        U.joinAttack.value = Math.max(0, Math.min(1, (p.joinAttack ?? 1) + joinAttackDelta))
-        U.joinRelease.value = Math.max(0, Math.min(1, (p.joinRelease ?? 1) + joinReleaseDelta))
-        const hasActiveCellMods = hasRowMod && Object.values(runtimeFrame!.cells).some((c) => c.active)
+        const hasActiveCellMods = Object.values(runtimeFrame.cells).some((c) => c.active)
 
         const audioNow = performance.now()
         if (debugCb.current && audioNow - lastAudioDebug > 100) {
           lastAudioDebug = audioNow
-          debugCb.current({ selected, filled: shapeOn || selectedFilled, raw: rawSignal, shaped: controlled, scale: cellScale, amount: signed, band: bandLevel, size, curve, gainRange: Math.max(0, gainState.hi - gainState.lo), modulations, conflicts, onsets: [0, 1, 2, 3].map((i) => (audio ? audio.onsetCount(i) : 0)), group: { cells: groupCells.length, on: hasActiveCellMods ? 1 : 0, offX: cellOffX, offY: cellOffY, moveX: dataMoveX, moveY: dataMoveY, scale: 1, rot: +((cellRotDelta)).toFixed(1), alpha: 1, radius: +U.cornerRadius.value.toFixed(2), inner: +U.innerRadius.value.toFixed(2), mask: groupCells.filter(c => c.x >= 0 && c.y >= 0 && c.x < cols && c.y < rows).length, coords: pick.map(c => c.x + ':' + c.y).join(' '), rangeX: Math.max(offMaxX, offMinX), rangeY: Math.max(offMaxY, offMinY), grid: { ox: +ox.toFixed(1), oyBottom: +(ph - oy).toFixed(1), cell: +cellPx.toFixed(2), pw: +pw.toFixed(1), ph: +ph.toFixed(1) } }, enabled: audioActive, reaction: audioConfig.reactTo, engineReady: !!audio?.ready, configEnabled: audioConfig.enabled, hasSelection: shapeOn || !!selected, engineId: audio?.id ?? '', filledCells, dancing: { radius: dancing.radius, grain: dancing.grain, speed: dancing.speed, response: dancing.response, scope: danceScope }, runtime: runtimeFrame ? { properties: runtimeFrame.properties, cells: runtimeFrame.cells, dancing: runtimeFrame.dancing, dancingEnabled: runtimeFrame.dancingEnabled, dancingScope: runtimeFrame.dancingScope, dancingDrive: runtimeFrame.dancingDrive, modulations: runtimeFrame.modulations, moves: runtimeFrame.moves, selections: runtimeFrame.selections } : undefined, kinetic: { amt: U.audioAmt.value, selOn: U.selectedOn.value, selX: cellTarget?.x ?? -1, selY: cellTarget?.y ?? -1, radiusCells: U.radiusCells.value } })
+          debugCb.current({ selected, filled: shapeOn || selectedFilled, raw: 0, shaped: 0, scale: 1, amount: signed, band: 0, size: 1, curve: 0, gainRange: 0, modulations, conflicts, onsets: [0, 1, 2, 3].map((i) => (audio ? audio.onsetCount(i) : 0)), group: { cells: groupCells.length, on: hasActiveCellMods ? 1 : 0, offX: cellOffX, offY: cellOffY, moveX: dataMoveX, moveY: dataMoveY, scale: 1, rot: +(cellRotDelta).toFixed(1), alpha: 1, radius: +U.cornerRadius.value.toFixed(2), inner: +U.innerRadius.value.toFixed(2), mask: groupCells.filter(c => c.x >= 0 && c.y >= 0 && c.x < cols && c.y < rows).length, coords: pick.map(c => c.x + ':' + c.y).join(' '), rangeX: 0, rangeY: 0, grid: { ox: +ox.toFixed(1), oyBottom: +(ph - oy).toFixed(1), cell: +cellPx.toFixed(2), pw: +pw.toFixed(1), ph: +ph.toFixed(1) } }, enabled: audioActive, reaction: 'db', engineReady: !!audio?.ready, configEnabled: hasRowMod, hasSelection: shapeOn || !!selected, engineId: audio?.id ?? '', filledCells, dancing: { radius: dancing.radius, grain: dancing.grain, speed: dancing.speed, response: dancing.response, scope: danceScope }, runtime: { properties: runtimeFrame.properties, element: runtimeFrame.element, cells: runtimeFrame.cells, dancing: runtimeFrame.dancing, dancingEnabled: runtimeFrame.dancingEnabled, dancingScope: runtimeFrame.dancingScope, dancingDrive: runtimeFrame.dancingDrive, modulations: runtimeFrame.modulations, moves: runtimeFrame.moves, selections: runtimeFrame.selections }, kinetic: { amt: U.audioAmt.value, selOn: U.selectedOn.value, selX: cellTarget?.x ?? -1, selY: cellTarget?.y ?? -1, radiusCells: U.radiusCells.value } })
         }
 
         // T115 ortogonalità: ogni parametro muove solo la sua funzione.
@@ -1028,6 +1023,11 @@ export default function Quoin(raw: Props) {
         U.innerRadius.value = Math.min(0.5, Math.max(0, U.innerRadius.value - shapeInnerDelta))
         ease(U.padding, p.padding, k)
         U.padding.value = Math.min(0.3, Math.max(0, U.padding.value + shapePadDelta))
+        // T176: an empty cell has no packed primitive; the guide falls back to this base body.
+        U.guideBase.value.set(
+          Math.max(0.03, p.cellSize / 2 - Math.min(0.3, p.padding)),
+          Math.max(0, Math.min(1, p.cornerRadius)),
+        )
 
         const metaballStyle = metaballStyleForGlyph(p.glyph)
         const globals: GlobalCellDefaults = {
@@ -1038,8 +1038,9 @@ export default function Quoin(raw: Props) {
           opacity: p.cellOpacity ?? 1,
           padding: U.padding.value,
           innerRadius: U.innerRadius.value,
-          goopForce: U.goopStrength.value,
-          goopDecay: U.goopDecay.value,
+          // T159: goop force = reach (the knob), per-cell force stays the opt-out; decay is internal
+          goopForce: 1,
+          goopDecay: 0.35,
           bridgePinch: U.goopProfile.value,
           goopDiameter: U.goop.value,
         }
@@ -1064,27 +1065,102 @@ export default function Quoin(raw: Props) {
           audio: audioByIdentity,
           cells: seeds,
         })
-        packCellFrames(effectiveCells, N, packedCells)
-        primitiveTex.needsUpdate = true; junctionTex.needsUpdate = true; surfaceTex.needsUpdate = true
-        if (raw.fieldProbe && raw.onFieldDebug && performance.now() - lastFieldDebug > 100) {
+        // T157: the packed textures hold the DISPLAYED cells. The scatter maps every filled source
+        // around the ink anchor; the fill/target/identity data is never rewritten. The pan (offset)
+        // stays live in the shader; scale/rotation are baked here, capped at the grid border.
+        const elementTransform: ScatterTransform = {
+          anchorX: elementAnchor.x, anchorY: elementAnchor.y,
+          scale: elementSmooth.scale, rotation: elementSmooth.rotation,
+        }
+        const displayCells = scatterInk(effectiveCells, elementTransform, cols, rows)
+        // T161: crossfade the displayed cells. A source that re-lands on another cell leaves its
+        // old dot fading out while the new one fades in, so a scale/rotation step never pops. The
+        // fade rides on the cell opacity; at rest every displayed cell is exactly 1 (no change).
+        const kFade = 1 - Math.exp(-Math.min(real, 0.1) / ELEMENT_FADE_TAU)
+        displayFade = stepDisplayFade(displayFade, new Map(displayCells.map((d) => [d.y * cols + d.x, d])), kFade)
+        const packCells: EffectiveCell[] = []
+        for (const { cell, fade } of displayFade.values()) {
+          packCells.push(fade >= 0.999 ? cell : { ...cell, opacity: cell.opacity * fade })
+        }
+        packCellFrames(packCells, N, packedCells, elementState)
+        // display -> source map for the pointer (one frame stale, like elementState and the arrays)
+        if (sourceMap.length !== cols * rows) sourceMap = new Int32Array(cols * rows)
+        sourceMap.fill(-1)
+        for (const d of displayCells) sourceMap[d.y * cols + d.x] = d.fromY * cols + d.fromX
+        elementState = elementSmooth
+        elementAnchorState = elementAnchor
+        // T160: the grid texture is the DISPLAY state, the same cells the packed field draws:
+        // fill/hover/flash/active of each source written at its display position. Scale/rotation
+        // resample the ink, so the cell lattice, the hover preview and the active frame all read
+        // this texture instead of the source grid (which stays the edit model).
+        // T161: the fill is weighted by the same fade the ink uses, so the lattice ring crossfades
+        // with the dot instead of switching at the halfway point.
+        if (displayTexel.length !== data.length) displayTexel = new Uint8Array(data.length)
+        displayTexel.fill(0)
+        const displayed = new Set(displayCells.map((d) => d.y * cols + d.x))
+        for (const [key, { cell, fade }] of displayFade) {
+          const s = idx(cell.fromX, cell.fromY)
+          // the cell texture is N x N (GRID_MAX), not cols wide: the key is in grid space, the
+          // texel is at idx(x, y). Writing at key*4 put every row > 0 in the wrong texel.
+          const o = idx(key % cols, Math.floor(key / cols)) * 4
+          displayTexel[o] = Math.round(fill[s] * fade * 255)
+          if (displayed.has(key)) {
+            displayTexel[o + 1] = Math.round(hov[s] * 255)
+            displayTexel[o + 2] = Math.round(flash[s] * 255)
+          }
+        }
+        // T190: the selection/active marker lives in the A channel, written for EVERY marked cell
+        // (an empty cell has no packed texel, so the old per-display-cell loop could never mark it)
+        // at the same displayIndexOf the shader reads. Selection and active share one frame: both
+        // mean "this cell is in play".
+        const markAt = (sourceX: number, sourceY: number) => {
+          const at = displayIndexOf(sourceX, sourceY)
+          if (!at) return
+          displayTexel[idx(at.x, at.y) * 4 + 3] = 255
+        }
+        for (const sel of selectedRef.current) markAt(sel.x, sel.y)
+        for (const key of activeKeys) {
+          const [ax, ay] = key.split(':').map(Number)
+          markAt(ax, ay)
+        }
+        let texChanged = false
+        for (let i = 0; i < data.length; i++) if (data[i] !== displayTexel[i]) { data[i] = displayTexel[i]; texChanged = true }
+        if (texChanged) tex.needsUpdate = true
+        // readback of the uploaded texture (same idx the shader samples), so a probe checks what
+        // the GPU reads, not what the writer intended
+        const marks = new Set<string>()
+        for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) if (data[idx(x, y) * 4 + 3] > 0) marks.add(`${x}:${y}`)
+        primitiveTex.needsUpdate = true; junctionTex.needsUpdate = true; surfaceTex.needsUpdate = true; motionTex.needsUpdate = true
+        if (raw.fieldProbe && performance.now() - lastFieldDebug > 100) {
           lastFieldDebug = performance.now()
-          raw.onFieldDebug({
+          const snapshot: FieldDebugSnapshot = {
             cols, rows, globals,
             kinetic: {
               shapeAmt: U.shapeAmt.value, level: U.audioAmt.value, selectedOn: U.selectedOn.value,
-              selected: cellTarget ? { x: cellTarget.x, y: cellTarget.y } : { x: 0, y: 0 },
+              selected: cellTarget && ringCell ? { x: ringCell.x, y: ringCell.y } : { x: 0, y: 0 },
               radiusCells: U.radiusCells.value, scatter: U.scatter.value, roamSeed: U.roamSeed.value,
               roamPhase: U.roamPhase.value, shapePhase: U.shapePhase.value,
             },
-            cells: effectiveCells,
+            cells: displayCells,
+            hover: inGrid ? { x: hx, y: hy } : null,
+            marks: [...marks],
+            animation: {
+              scale: elementSmooth.scale, rotation: elementSmooth.rotation,
+              offsetX: elementSmooth.offsetX, offsetY: elementSmooth.offsetY,
+              fading: [...displayFade.values()].filter((v) => v.fade < 0.999).length,
+            },
             settings: {
               outsideFill: U.outsideFill.value,
-              wrapX: p.outside === 'wrap', wrapY: p.outside === 'wrap',
-              goopHeight: U.goopHeight.value, goopDecay: U.goopDecay.value, goopProfileMode: U.goopProfileMode.value,
-              joinAttack: U.joinAttack.value, joinRelease: U.joinRelease.value,
+              // T151: the probe must report the wrap the frame actually uses. `p.outside` alone hides
+              // the element loop, so the CPU debug and the renderer disagreed before the parity run.
+              wrapX: p.outside === 'wrap' || nextWrap.x, wrapY: p.outside === 'wrap' || nextWrap.y,
+              goopDecay: 0.35,
               diagonalGoop: U.diagonalGoop.value >= 0.5,
             },
-          })
+          }
+          // The parity harness reads this on window; the callback stays optional.
+          ;(window as any).__shapeFieldDebug = snapshot
+          raw.onFieldDebug?.(snapshot)
         }
 
         // colours: invert swaps ink and paper; lines follow the ink unless given their own colour
@@ -1119,14 +1195,17 @@ export default function Quoin(raw: Props) {
       },
     })
     return () => {
-      el.removeEventListener('pointerdown', onDown); el.removeEventListener('pointermove', onMove); el.removeEventListener('contextmenu', onCtx)
+      el.removeEventListener('pointerdown', onDown); el.removeEventListener('contextmenu', onCtx)
       if ((window as any).__shapeFieldProbe) delete (window as any).__shapeFieldProbe
+      if ((window as any).__shapeFieldProbeRect) delete (window as any).__shapeFieldProbeRect
+      if ((window as any).__shapeFieldDebug) delete (window as any).__shapeFieldDebug
+      if ((window as any).__shapeStageInfo) delete (window as any).__shapeStageInfo
       if ((window as any).__shapeMapProbe) delete (window as any).__shapeMapProbe
       if ((window as any).__shapeExportSvg) delete (window as any).__shapeExportSvg
       if (props.svgExportRef) props.svgExportRef.current = null
       probeTarget?.dispose(); probeGeometry?.dispose(); probeMaterial?.dispose(); probeMapMaterial?.dispose()
-      stage.dispose(); material.dispose(); tex.dispose(); heightTex.dispose(); primitiveTex.dispose(); junctionTex.dispose(); surfaceTex.dispose(); kineticTex.dispose()
-      if (raw.gridRef) raw.gridRef.current = null
+      stage.dispose(); material.dispose(); tex.dispose(); heightTex.dispose(); primitiveTex.dispose(); junctionTex.dispose(); surfaceTex.dispose(); motionTex.dispose(); kineticTex.dispose()
+      if (raw.gridRef && props.tool !== 'off') raw.gridRef.current = null
     }
   }, [])
 

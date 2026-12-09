@@ -9,10 +9,11 @@ import { CellGroupCard } from '../ui/CellGroupCard'
 import { CellGroupMenu } from '../ui/CellGroupMenu'
 import { PickCells } from '../ui/PickCells'
 import { ReactToPicker } from '../ui/ReactToPicker'
-import { AdvancedPanel, FrequencyPanel, RangePanel, ReactivityPanel, type LinkKey, type LinkState } from '../ui/DockPanels'
+import { AdvancedPanel, FrequencyPanel, ReactivityPanel, type LinkKey, type LinkState } from '../ui/DockPanels'
 import { AdvancedTargetPanel, DEFAULT_BASE_ADV, type BaseAdv } from '../ui/AdvancedTarget'
 import { createGroup, editGroupCells, formatCells, type CellCoord, type CellGroup } from '../canvas/lib/cell-group'
 import { DEFAULT_REACTIVITY, makePresetRow, type PresetRow } from '../canvas/lib/preset-row'
+import { DEFAULT_ROW_ANALYSIS } from '../canvas/lib/analysis'
 import { modulationFromConfig } from '../canvas/lib/modulation'
 
 function PanelSection({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
@@ -52,8 +53,9 @@ function mockRow(): PresetRow {
       scope: 'cells',
       cells: [{ x: 2, y: 3 }, { x: 3, y: 3 }],
       sensitivity: 72,
-      range: [1, 0.55],
+      depth: 1,
       band: [40, 250],
+      analysis: DEFAULT_ROW_ANALYSIS,
     },
   )
   return {
@@ -82,7 +84,7 @@ export function PanelsGallery() {
   const [applied, setApplied] = useState('')
   const [row, setRow] = useState<PresetRow>(() => mockRow())
   const [advBase, setAdvBase] = useState<BaseAdv>({ ...DEFAULT_BASE_ADV })
-  const [link, setLink] = useState<LinkState>({ range: true, band: true, motion: true, direction: true, edge: true })
+  const [link, setLink] = useState<LinkState>({ band: true, motion: true, direction: true, edge: true })
   const [playing, setPlaying] = useState(false)
 
   const removeGroup = (id: string) => {
@@ -98,15 +100,13 @@ export function PanelsGallery() {
   const patchRow = (patch: Partial<PresetRow>) => setRow((prev) => ({ ...prev, ...patch }))
   const patchReactivity = (patch: Partial<PresetRow['reactivity']>) =>
     setRow((prev) => ({ ...prev, reactivity: { ...prev.reactivity, ...patch } }))
-  const patchModulation = (patch: { ceiling?: number; motion?: 'fade' | 'fade+scale' | 'whole'; direction?: 'left' | 'right' | 'up' | 'down'; edge?: 'stop' | 'loop' | 'pingpong' }) =>
+  const patchModulation = (patch: { motion?: 'fade' | 'fade+scale' | 'whole'; direction?: 'left' | 'right' | 'up' | 'down'; edge?: 'stop' | 'loop' | 'pingpong'; addPingPong?: boolean }) =>
     setRow((prev) => ({ ...prev, modulations: [{ ...prev.modulations[0], ...patch }] }))
   const resetTarget = () =>
     setRow((prev) => {
       const current = prev.modulations[0]
       if (!current) return prev
-      const { ceiling: _c, ...rest } = current
-      void _c
-      return { ...prev, modulations: [{ ...rest, motion: 'fade' as const, direction: 'right' as const, edge: 'stop' as const }] }
+      return { ...prev, modulations: [{ ...current, motion: 'fade' as const, direction: 'right' as const, edge: 'stop' as const, addPingPong: false }] }
     })
 
   return (
@@ -223,7 +223,7 @@ export function PanelsGallery() {
         </div>
       </PanelSection>
 
-      <PanelSection title="Panels — Dock (Frequency, Range)" note="Figma structure: head, plot/travel, divider, note, footer">
+      <PanelSection title="Panels — Dock (Frequency)" note="Figma structure: head, plot, divider, note, footer">
         <div className="flex flex-wrap items-start gap-4">
           <FrequencyPanel
             lo={row.band[0]}
@@ -235,15 +235,23 @@ export function PanelsGallery() {
             onReset={() => patchRow({ band: [20, 20000] })}
             onClose={() => undefined}
           />
-          <RangePanel
-            silent={row.range[0]}
-            peak={row.range[1]}
-            feeds="Scene 1 / Cell 3x5"
+          <ReactivityPanel
+            row={row}
+            presetNote="Pulse · transient detector"
+            enabled={row.enabled}
+            manualBpm={null}
+            detectedBpm={124}
+            bpmConfidence={0.72}
+            bpmPhase={0.18}
             playing={playing}
-            canPlay
-            onTogglePlay={() => setPlaying((value) => !value)}
-            onChange={(range) => patchRow({ range })}
-            onReset={() => patchRow({ range: [1, 0.55] })}
+            status="ready"
+            onPresetChange={(presetId) => patchRow({ presetId })}
+            onPatchReactivity={patchReactivity}
+            onPatchAnalysis={(patch) => patchRow({ analysis: { ...row.analysis, ...patch } })}
+            onDepth={(depth) => patchRow({ depth })}
+            onManualBpm={() => undefined}
+            onToggleEnabled={(enabled) => patchRow({ enabled })}
+            onResetAudio={() => patchRow({ depth: 0, reactivity: { ...DEFAULT_REACTIVITY }, analysis: { ...DEFAULT_ROW_ANALYSIS } })}
             onClose={() => undefined}
           />
         </div>
@@ -255,26 +263,39 @@ export function PanelsGallery() {
             row={row}
             presetNote="Pulse · transient detector"
             enabled={row.enabled}
+            manualBpm={null}
+            detectedBpm={124}
+            bpmConfidence={0.72}
+            bpmPhase={0.18}
+            playing={playing}
+            status="ready"
             onPresetChange={(presetId) => patchRow({ presetId })}
             onPatchReactivity={patchReactivity}
+            onPatchAnalysis={(patch) => patchRow({ analysis: { ...row.analysis, ...patch } })}
+            onDepth={(depth) => patchRow({ depth })}
+            onManualBpm={() => undefined}
             onToggleEnabled={(enabled) => patchRow({ enabled })}
-            onResetAudio={() => patchReactivity(DEFAULT_REACTIVITY)}
+            onResetAudio={() => patchRow({ depth: 0, reactivity: { ...DEFAULT_REACTIVITY }, analysis: { ...DEFAULT_ROW_ANALYSIS } })}
             onClose={() => undefined}
           />
           <AdvancedPanel
             target="cell.offsetX"
             modulation={row.modulations[0]}
             link={link}
+            enabled={row.enabled}
+            source={row.presetId}
+            depth={row.depth}
             defaults={{ motion: 'fade', direction: 'right' }}
             onPatchModulation={patchModulation}
             onToggleLink={(key: LinkKey) => setLink((prev) => ({ ...prev, [key]: !prev[key] }))}
+            onToggleEnabled={(enabled) => patchRow({ enabled })}
             onResetTarget={resetTarget}
             onClose={() => undefined}
           />
         </div>
         <Divider />
         <Text variant="caption" tone="muted">
-          Row: {row.path.param} · band {Math.round(row.band[0])}–{Math.round(row.band[1])} Hz · range {row.range[0]}…{row.range[1]} · playing {String(playing)}
+          Row: {row.path.param} · band {Math.round(row.band[0])}–{Math.round(row.band[1])} Hz · depth {row.depth} · playing {String(playing)}
         </Text>
       </PanelSection>
       <PanelSection title="Panels — Advanced inspector vs reactivity" note="same target, shared registry; diamonds only with an effect modulation">
@@ -293,16 +314,20 @@ export function PanelsGallery() {
             target="cell.offsetX"
             modulation={row.modulations[0]}
             link={link}
+            enabled={row.enabled}
+            source={row.presetId}
+            depth={row.depth}
             defaults={{ motion: 'fade', direction: 'right' }}
             onPatchModulation={patchModulation}
             onToggleLink={(key: LinkKey) => setLink((prev) => ({ ...prev, [key]: !prev[key] }))}
+            onToggleEnabled={(enabled) => patchRow({ enabled })}
             onResetTarget={resetTarget}
             onClose={() => undefined}
           />
         </div>
         <Divider />
         <Text variant="caption" tone="muted">
-          Inspector: base values, knob stays in the row, no diamonds. Reactivity: knob = ceiling, diamonds on motion/direction/edge.
+          Inspector: base values, knob stays in the row, no diamonds. Reactivity: audio link + depth readout + motion/direction/edge diamonds.
         </Text>
       </PanelSection>
 
@@ -313,10 +338,19 @@ export function PanelsGallery() {
             presetNote="Pulse · transient detector"
             enabled={row.enabled}
             layout="stacked"
+            manualBpm={null}
+            detectedBpm={124}
+            bpmConfidence={0.72}
+            bpmPhase={0.18}
+            playing={playing}
+            status="ready"
             onPresetChange={(presetId) => patchRow({ presetId })}
             onPatchReactivity={patchReactivity}
+            onPatchAnalysis={(patch) => patchRow({ analysis: { ...row.analysis, ...patch } })}
+            onDepth={(depth) => patchRow({ depth })}
+            onManualBpm={() => undefined}
             onToggleEnabled={(enabled) => patchRow({ enabled })}
-            onResetAudio={() => patchReactivity(DEFAULT_REACTIVITY)}
+            onResetAudio={() => patchRow({ depth: 0, reactivity: { ...DEFAULT_REACTIVITY }, analysis: { ...DEFAULT_ROW_ANALYSIS } })}
             onClose={() => undefined}
           />
         </div>

@@ -3,7 +3,7 @@
 // the head. Cell scope opens PickCells; groups are CellGroupCard instances
 // with a Modify/Delete menu. One branch/parameter per group; a parameter
 // already used by another group is disabled with the owner.
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { REACT_TREE, locateLeaf, type ReactLeaf } from '../audio/reactTo'
 import {
   createGroup,
@@ -11,6 +11,7 @@ import {
   groupOwner,
   type CellCoord,
   type CellGroup,
+  type CellNames,
 } from '../canvas/lib/cell-group'
 import { CellGroupCard } from './CellGroupCard'
 import { CellGroupMenu } from './CellGroupMenu'
@@ -18,6 +19,14 @@ import { PickCells } from './PickCells'
 import { Button, IconButton } from './Button'
 import { Divider, Kbd, Text } from './atoms'
 import { Icon } from './Icon'
+
+/** Lifts cell picking onto the real canvas: initial cells, title, confirm, cancel. */
+export type OpenCellPicker = (
+  initial: CellCoord[],
+  title: string,
+  onConfirm: (cells: CellCoord[]) => void,
+  onCancel: () => void,
+) => void
 
 const DEMO_CELLS: CellCoord[] = [
   { x: 2, y: 3 },
@@ -32,7 +41,10 @@ export function ReactToPicker({
   initialScope,
   initialCells,
   cellCount = 0,
+  cellNames,
   style,
+  openCellPicker,
+  onPickingChange,
   onApply,
   onClose,
 }: {
@@ -42,8 +54,13 @@ export function ReactToPicker({
   initialScope: 'shape' | 'cells'
   initialCells?: readonly CellCoord[]
   cellCount?: number
+  /** T170: coordinate -> layer name for the group cards. */
+  cellNames?: CellNames
   style?: React.CSSProperties
-  onApply: (leaf: ReactLeaf, elementLabel: string, branchLabel: string) => void
+  openCellPicker?: OpenCellPicker
+  /** true while the canvas owns the pick surface (panel hidden) */
+  onPickingChange?: (picking: boolean) => void
+  onApply: (leaf: ReactLeaf, elementLabel: string, branchLabel: string, cells: CellCoord[]) => void
   onClose: () => void
 }) {
   const seed = locateLeaf(initialTarget, initialScope)
@@ -62,7 +79,14 @@ export function ReactToPicker({
   const [picking, setPicking] = useState<{ mode: 'new' | 'edit'; groupId?: string } | null>(null)
   const [menuFor, setMenuFor] = useState<string | null>(null)
 
+  useEffect(() => {
+    onPickingChange?.(Boolean(picking))
+  }, [picking, onPickingChange])
+
   if (!open) return null
+  // Picking on the canvas: the dock panel disappears, EditorScreen frames the
+  // live canvas with the cell hit-grid and confirm bar.
+  if (picking && openCellPicker) return null
 
   const element = REACT_TREE.find((item) => item.id === elementId) ?? REACT_TREE[0]
   const branch = element.branches.find((item) => item.id === branchId) ?? element.branches[0]
@@ -113,10 +137,10 @@ export function ReactToPicker({
     if (isCell && activeGroup) updateGroup(activeGroup.id, { branchId: branch.id, leafId: leaf.id })
   }
 
-  const confirmPick = (cells: CellCoord[]) => {
+  const commitPick = (cells: CellCoord[], mode: 'new' | 'edit', groupId?: string) => {
     if (!cells.length) return
-    if (picking?.mode === 'edit' && picking.groupId) {
-      const group = groups.find((item) => item.id === picking.groupId)
+    if (mode === 'edit' && groupId) {
+      const group = groups.find((item) => item.id === groupId)
       if (group) setGroups((prev) => prev.map((item) => (item.id === group.id ? editGroupCells(item, cells) : item)))
     } else {
       const group = createGroup(groups.length, cells, branch.id, current.id)
@@ -124,6 +148,24 @@ export function ReactToPicker({
       setActiveGroup(group)
     }
     setPicking(null)
+  }
+
+  const beginPick = (mode: 'new' | 'edit', groupId?: string) => {
+    setMenuFor(null)
+    if (!openCellPicker) {
+      setPicking({ mode, groupId })
+      return
+    }
+    // The canvas becomes the pick surface: this panel hides (render null
+    // below) and EditorScreen frames the real canvas until confirm/cancel.
+    const initial = mode === 'edit' ? groups.find((item) => item.id === groupId)?.cells ?? [] : []
+    setPicking({ mode, groupId })
+    openCellPicker(
+      [...initial],
+      mode === 'edit' ? 'Modify cells' : 'Pick cells',
+      (cells) => commitPick(cells, mode, groupId),
+      () => setPicking(null),
+    )
   }
 
   const deleteGroup = (id: string) => {
@@ -179,10 +221,7 @@ export function ReactToPicker({
                 role="option"
                 aria-selected={false}
                 className="picker__item picker__item--action"
-                onClick={() => {
-                  setMenuFor(null)
-                  setPicking({ mode: 'new' })
-                }}
+                onClick={() => beginPick('new')}
               >
                 <Icon name="layout-grid" size={16} />
                 <span className="flex-1 text-left">Picking cells</span>
@@ -196,6 +235,7 @@ export function ReactToPicker({
                   <CellGroupCard
                     group={group}
                     active={group.id === activeGroupId}
+                    cellNames={cellNames}
                     onSelect={() => {
                       setActiveGroup(group)
                       setMenuFor(null)
@@ -206,7 +246,7 @@ export function ReactToPicker({
                     <CellGroupMenu
                       groupLabel={group.label}
                       style={{ top: 76, right: 0 }}
-                      onModify={() => setPicking({ mode: 'edit', groupId: group.id })}
+                      onModify={() => beginPick('edit', group.id)}
                       onDelete={() => deleteGroup(group.id)}
                       onClose={() => setMenuFor(null)}
                     />
@@ -293,7 +333,8 @@ export function ReactToPicker({
             disabled={!canApply}
             onClick={() => {
               if (!current?.target) return
-              onApply(current, element.label, branch.label)
+              // T178: the picked cell group is part of the binding, not just a preview.
+              onApply(current, element.label, branch.label, isCell ? (activeGroup?.cells ?? []) : [])
             }}
           >
             Apply
@@ -301,14 +342,18 @@ export function ReactToPicker({
         </div>
       </div>
 
-      <PickCells
-        key={picking?.mode === 'edit' ? picking.groupId : 'new'}
-        open={Boolean(picking)}
-        initial={pickingInitial}
-        title={picking?.mode === 'edit' ? 'Modify cells' : 'Pick cells'}
-        onConfirm={confirmPick}
-        onCancel={() => setPicking(null)}
-      />
+      {!openCellPicker ? (
+        <PickCells
+          key={picking?.mode === 'edit' ? picking.groupId : 'new'}
+          open={Boolean(picking)}
+          initial={pickingInitial}
+          title={picking?.mode === 'edit' ? 'Modify cells' : 'Pick cells'}
+          onConfirm={(cells) => {
+            if (picking) commitPick(cells, picking.mode, picking.groupId)
+          }}
+          onCancel={() => setPicking(null)}
+        />
+      ) : null}
     </div>
   )
 }

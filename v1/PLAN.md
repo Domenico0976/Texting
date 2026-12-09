@@ -22,7 +22,7 @@ Build the working V1 of Fragment (the Shape Editor) in `v1/`, with the accepted 
 | P1 | Atoms + components batch | done; Check A approved 2026-12-04 |
 | P2 | Organisms: NavRail, Panel, Panels, Toolbar, Inspector, GlyphGrid, AudioDock | built; Check B/C review |
 | P3 | Editor / Library / Settings screens | built; Check C review |
-| P4 | Audio: analyser, sources, modulation, ReactTo picker, dock expanded | in progress — gallery panels (Frequency/Range/Reactivity/Advanced), CellGroupCard/Menu, PickCells, 4-column ReactToPicker; Scenes/timeline next |
+| P4 | Audio: analyser, sources, modulation, ReactTo picker, dock expanded | done (AS-01…AS-11) — one `presetRuntime` path; `AnalysisFrame` with BPM/Pulse/Snap; signed depth; element/cell transforms non-destructive; per-source Reactivity panel; legacy `#0` and `shape.size` retired; probe `npm run probe:as11` at 60 fps. Next: Scenes/timeline |
 | P5 | Persistence, export, QA, build | typecheck + tests + build green |
 
 ## Check gates (what "controllo" means here)

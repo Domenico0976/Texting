@@ -15,9 +15,8 @@ v0-bench/
 # design artifacts, not part of the tool
 disegno/
 
-# dist/ is tracked on purpose: it is the runnable build.
-# Uncomment to stop shipping builds in the repo.
-# dist/
+# build output is reproducible with `npm run build`; the repo ships source, not builds.
+dist/
 
 # local probe/screenshot/svg artifacts (grid renders)
 output/

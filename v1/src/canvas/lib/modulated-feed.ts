@@ -17,7 +17,7 @@ export type DebugModulation = {
 }
 
 /** Global rows: every applied target with a non-zero delta maps to its control.
-`grid.lineWidth` keeps its legacy control name; `shape.size` has no control. */
+`grid.lineWidth` keeps its legacy control name. */
 export const buildModulatedMap = (
   modulations: readonly DebugModulation[] | undefined | null,
 ): Record<string, ModEntry> => {
@@ -73,7 +73,7 @@ export const buildInspectorLive = (
   for (const m of modulations ?? []) {
     if (!m.applied || !Number.isFinite(m.delta) || typeof m.target !== 'string') continue
     const t = m.target
-    if (t === 'cell.scale' || t === 'cell.size' || t === 'shape.size') out.scale += m.delta
+    if (t === 'cell.scale' || t === 'cell.size') out.scale += m.delta
     else if (t === 'cell.rotation') out.rotation += m.delta
     else if (t === 'cell.opacity') out.opacity += m.delta
     else if (t === 'cell.offsetX' || t === 'cell.offset') out.offsetX += m.delta
@@ -82,6 +82,74 @@ export const buildInspectorLive = (
     else if (t === 'shape.padding') out.padding += m.delta * 100
     else if (t === 'shape.cornerRadius') out.cornerRadius += m.delta * 2
     else if (t === 'shape.innerRadius') out.innerRadius += m.delta * 2
+  }
+  return out
+}
+
+/** One row of the knob feed: the parameter's own unit, never a display unit. */
+export type KnobReading = {
+  base: number
+  value: number
+  /** a binding exists on this exact path (persistent marker) */
+  assigned: boolean
+  /** the field is non-zero right now (live marker) */
+  active: boolean
+}
+
+export type KnobFeedRow = {
+  target: string
+  scope: 'shape' | 'cells'
+  cells: { x: number; y: number }[]
+  enabled: boolean
+}
+
+const cellKeyOf = (c: { x: number; y: number }) => `${c.x}:${c.y}`
+const intersects = (a: readonly { x: number; y: number }[], b: readonly { x: number; y: number }[]) => {
+  if (!b.length) return false
+  const set = new Set(b.map(cellKeyOf))
+  return a.some((c) => set.has(cellKeyOf(c)))
+}
+
+/**
+ * The inspector's single source for a parameter's live state. `assigned` comes from the rows (so the
+ * marker survives silence), `value` from base + the engine delta, clamped to the target span.
+ *
+ * Only shape-scope rows move a global knob: a Cells row owns its cells and is shown by the Cells
+ * rows, so it never drives the whole-shape value. Its marker still lights up when its cells are part
+ * of the current selection.
+ */
+export const buildKnobFeed = (input: {
+  rows?: readonly KnobFeedRow[]
+  readings?: readonly DebugModulation[] | null
+  bases?: Partial<Record<string, number>>
+  spans?: Partial<Record<string, [number, number]>>
+  selection?: readonly { x: number; y: number }[]
+  epsilon?: number
+}): Record<string, KnobReading> => {
+  const eps = input.epsilon ?? 1e-4
+  const selection = input.selection ?? []
+  const deltas = new Map<string, number>()
+  for (const m of input.readings ?? []) {
+    if (!m.applied || !Number.isFinite(m.delta) || typeof m.target !== 'string') continue
+    if (m.scope === 'cells') continue
+    deltas.set(m.target, (deltas.get(m.target) ?? 0) + m.delta)
+  }
+  const assigned = new Set<string>()
+  for (const row of input.rows ?? []) {
+    if (!row.enabled) continue
+    const live = row.scope === 'shape' || intersects(row.cells, selection)
+    if (live) assigned.add(row.target)
+  }
+  const out: Record<string, KnobReading> = {}
+  const paths = new Set<string>([...Object.keys(input.bases ?? {}), ...assigned, ...deltas.keys()])
+  for (const path of paths) {
+    const base = input.bases?.[path]
+    if (typeof base !== 'number' || !Number.isFinite(base)) continue
+    const delta = deltas.get(path) ?? 0
+    const span = input.spans?.[path]
+    const raw = base + delta
+    const value = span ? Math.min(Math.max(raw, span[0]), span[1]) : raw
+    out[path] = { base, value, assigned: assigned.has(path), active: Math.abs(delta) > eps }
   }
   return out
 }

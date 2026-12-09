@@ -15,7 +15,11 @@ export type V0Audio = {
   time: number
   duration: number
   bpm: number | null
+  bpmConfidence: number
+  bpmPhase: number
+  bpmLocked: boolean
   manualBpm: number | null
+  volume: number
   level: number
   name: string
   error: string | null
@@ -25,6 +29,7 @@ export type V0Audio = {
   stop: () => void
   seek: (seconds: number) => void
   setManualBpm: (bpm: number | null) => void
+  setVolume: (volume: number) => void
 }
 
 export function useV0Audio(): V0Audio {
@@ -36,6 +41,7 @@ export function useV0Audio(): V0Audio {
   const [duration, setDuration] = useState(0)
   const [bpm, setBpm] = useState<number | null>(null)
   const [manualBpm, setManualBpmState] = useState<number | null>(null)
+  const [volume, setVolumeState] = useState(1)
   const [level, setLevel] = useState(0)
   const [name, setName] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -51,10 +57,12 @@ export function useV0Audio(): V0Audio {
       const engine = engineRef.current!
       engine.update(now)
       setPlaying(engine.isPlaying)
-      setTime(engine.currentTime)
-      setDuration(engine.duration)
+      // no source: the engine's wall clock still runs for the vis, but the
+      // transport must not tick (no audio = no timeline).
+      setTime(engine.ready ? engine.currentTime : 0)
+      setDuration(engine.ready ? engine.duration : 0)
       setBpm(engine.bpm)
-      setLevel(engine.snapshot.level)
+      setLevel(engine.ready ? engine.snapshot.level : 0)
     }
     raf = requestAnimationFrame(loop)
     return () => cancelAnimationFrame(raf)
@@ -109,5 +117,16 @@ export function useV0Audio(): V0Audio {
     setBpm(engineRef.current!.bpm)
   }
 
-  return { engine: engineRef.current, status, playing, time, duration, bpm, manualBpm, level, name, error, peaksVersion, load, toggle, stop, seek, setManualBpm }
+  const setVolume = (value: number) => {
+    engineRef.current!.setVolume(value)
+    setVolumeState(engineRef.current!.volumeLevel)
+  }
+
+  return {
+    engine: engineRef.current, status, playing, time, duration, bpm,
+    bpmConfidence: engineRef.current!.bpmConfidence,
+    bpmPhase: engineRef.current!.bpmPhase,
+    bpmLocked: engineRef.current!.bpmLocked,
+    manualBpm, volume, level, name, error, peaksVersion, load, toggle, stop, seek, setManualBpm, setVolume,
+  }
 }

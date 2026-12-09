@@ -2,6 +2,8 @@
 // The public surface is intentionally small: load/transport/analysis plus pure
 // signal shaping that can be tested without Web Audio.
 import type { DancingParams, Modulation } from './modulation'
+import type { ElementFrame } from './element-transform'
+import { PULSE_PRESETS, bpmBeatOf, bpmConfidence as scoreBpmConfidence, bpmLocked as isBpmLocked, type AnalysisFrame, type PulsePreset } from './analysis.ts'
 
 export type ReactionKey = 'db' | 'low-freq' | 'high-freq' | 'kick' | 'snare' | 'hihat' | 'freq-band' | 'bpm' | 'snap-hold' | 'stem' | 'harmony' | 'automation' | 'pulse-attack' | 'pulse-sustain'
 export type SnapTrigger = 'level' | 'kick' | 'snare' | 'hihat'
@@ -40,7 +42,8 @@ export type CellAudioDebug = {
   /** T82: composed per-row output, exposed for deterministic browser verification. */
   runtime?: {
     properties: Record<string, number>
-    cells: Record<string, { scaleDelta: number; rotationDelta: number; alphaDelta: number; radiusDelta: number; innerRadiusDelta: number; paddingDelta: number; active: boolean }>
+    element?: ElementFrame
+    cells: Record<string, { scaleDelta: number; rotationDelta: number; alphaDelta: number; offsetX?: number; offsetY?: number; offsetMaskX?: number; offsetMaskY?: number; radiusDelta: number; innerRadiusDelta: number; paddingDelta: number; active: boolean }>
     dancing: Partial<Record<'radius' | 'grain' | 'speed' | 'response', number>>
     dancingEnabled: boolean
     dancingScope: string
@@ -384,10 +387,10 @@ export const mixChannels = (attack: number, sustain: number, mix: { attack: numb
 
 /** Default Pulse mix: the hit leads, the sustain fills underneath. */
 export const DEFAULT_CHANNELS = { attack: 1, sustain: 0.7 }
-export const snapHoldValue = (armed: boolean, held: number, elapsedMs: number): number => {
+export const snapHoldValue = (armed: boolean, held: number, elapsedMs: number, holdMs = SNAP_HOLD_MS): number => {
   if (!armed) return 0
   const elapsed = Number.isFinite(elapsedMs) ? elapsedMs : Infinity
-  return elapsed <= SNAP_HOLD_MS ? clamp01(finite(held, 0)) : 0
+  return elapsed <= holdMs ? clamp01(finite(held, 0)) : 0
 }
 
 export function isSelectedCell(selected: CellCoord | null, x: number, y: number): boolean {
@@ -436,6 +439,7 @@ const BIN_COUNT = FFT_SIZE / 2
 const HISTORY = 43
 const SNAP_INDEX: Record<SnapTrigger, number> = { level: 0, kick: 1, snare: 2, hihat: 3 }
 const RELEASE = [0.14, 0.12, 0.09, 0.08]
+const PULSE_ORDER: PulsePreset[] = ['default', 'punchy', 'soft']
 
 /**
  * Onset detector: two channels on the same band.
@@ -533,6 +537,9 @@ export type AudioSnapshot = {
   low: number
   high: number
   bpm: number | null
+  bpmConfidence: number
+  bpmPhase: number
+  bpmLocked: boolean
 }
 
 export class AudioEngine {
@@ -569,11 +576,17 @@ export class AudioEngine {
   private t0 = 0
   private playing = false
   private kind: 'none' | 'file' = 'none'
+  private volume = 1
   private name = ''
   private wall = 0
   private lastNow: number | null = null
   private manualBpm: number | null = null
   private detectedBpm: number | null = null
+  private bpmAnchor = 0
+  private bpmConfidenceScore = 0
+  private bpmLockedDetected = false
+  /** one attack envelope per Pulse analysis preset: release is analysis-owned */
+  private pulseEnv = new Float32Array(3)
 
   get ready() { return this.kind === 'file' && !!this.buffer }
   get sourceKind() { return this.kind }
@@ -590,9 +603,54 @@ export class AudioEngine {
   get waveform() { return this.wave }
   get peaks() { return this._peaks }
   get bpm() { return this.manualBpm ?? this.detectedBpm }
+  get bpmConfidence() { return this.manualBpm != null ? 1 : this.bpmConfidenceScore }
+  get bpmPhase() { return this.bpm == null ? 0 : bpmBeatOf(this.currentTime, this.bpmAnchor, this.bpm) % 1 }
+  get bpmLocked() { return this.manualBpm != null || (this.bpmLockedDetected && this.detectedBpm != null) }
   get isPlaying() { return this.playing }
+  get volumeLevel() { return this.volume }
+  /** output volume 0..1; the transport gate still silences pause */
+  setVolume(value: number) {
+    this.volume = Math.min(1, Math.max(0, Number.isFinite(value) ? value : 1))
+    if (this.gain && this.playing) this.gain.gain.value = this.volume
+  }
   get snapshot(): AudioSnapshot {
-    return { name: this.name, duration: this.duration, sourceKind: this.kind, playing: this.playing, currentTime: this.currentTime, level: this.level, low: this.low, high: this.high, bpm: this.bpm }
+    return { name: this.name, duration: this.duration, sourceKind: this.kind, playing: this.playing, currentTime: this.currentTime, level: this.level, low: this.low, high: this.high, bpm: this.bpm, bpmConfidence: this.bpmConfidence, bpmPhase: this.bpmPhase, bpmLocked: this.bpmLocked }
+  }
+
+  /** AS-05: one immutable analysis frame per update; the runtime reads this, not scattered getters. */
+  analysis(): AnalysisFrame {
+    const value = this.bpm
+    const manual = this.manualBpm != null
+    const locked = this.manualBpm != null || (this.bpmLockedDetected && value != null)
+    const beat = value == null ? 0 : bpmBeatOf(this.currentTime, this.bpmAnchor, value)
+    return {
+      time: this.currentTime,
+      playing: this.playing,
+      level: this.level,
+      bands: {
+        low: this.bandLevel(20, 250),
+        mid: this.bandLevel(250, 2000),
+        high: this.bandLevel(2000, Math.min(20000, (this.ctx?.sampleRate ?? 44100) / 2)),
+      },
+      onsets: {
+        kick: this.onsetCounts[0],
+        snare: this.onsetCounts[1],
+        hihat: this.onsetCounts[2],
+        low: this.onsetCounts[3],
+      },
+      bpm: {
+        value,
+        confidence: manual ? 1 : this.bpmConfidenceScore,
+        phase: beat - Math.floor(beat),
+        beat,
+        source: manual ? 'manual' : locked ? 'detected' : 'none',
+        locked,
+      },
+      pulse: {
+        attack: { default: this.pulseEnv[0], punchy: this.pulseEnv[1], soft: this.pulseEnv[2] },
+        sustain: this.bandEnergy[0],
+      },
+    }
   }
 
   private ensureContext() {
@@ -639,6 +697,7 @@ export class AudioEngine {
     catch { this.resetSource(); throw new Error('Could not decode audio') }
     this.buffer = buffer
     this._peaks = computeWaveformPeaks(buffer, 512)
+    this.bpmAnchor = 0
     this.name = file.name || 'audio'
     this._duration = buffer.duration || 0
     this.kind = 'file'
@@ -660,8 +719,9 @@ export class AudioEngine {
     source.start(0, this._duration > 0 ? this.base % this._duration : this.base)
     this.source = source
     this.t0 = ctx.currentTime
+    this.bpmAnchor = this.base
     this.playing = true
-    if (this.gain) this.gain.gain.value = 1
+    if (this.gain) this.gain.gain.value = this.volume
   }
 
   pause() {
@@ -678,12 +738,14 @@ export class AudioEngine {
     if (t < 0) t = 0
     if (this._duration > 0) t %= this._duration
     this.base = t
+    this.bpmAnchor = t
     if (this.playing) this.play()
   }
 
   setManualBpm(bpm: number | null) {
     const n = Number(bpm)
     this.manualBpm = bpm == null || !Number.isFinite(n) || n <= 0 ? null : Math.round(Math.max(20, Math.min(400, n)) * 10) / 10
+    this.bpmAnchor = this.currentTime
   }
 
   update(nowMs: number) {
@@ -725,11 +787,13 @@ export class AudioEngine {
       const hit = i === 0 ? hitK : i === 1 ? hitS : i === 2 ? hitH : hitL
       this.env[i] = hit ? 1 : this.env[i] * Math.exp(-dt / RELEASE[i])
       if (hit) {
-        this.snap[i] = Math.random()
+        this.snap[i] = this.level
         this.snapArmed[i] = 1
         this.snapAt[i] = nowMs
       }
     }
+    if (hitK) this.pulseEnv.fill(1)
+    for (let i = 0; i < 3; i++) this.pulseEnv[i] *= Math.exp(-dt / (PULSE_PRESETS[PULSE_ORDER[i]].releaseMs / 1000))
     if (hitL) this.pushOnset(nowMs / 1000)
   }
 
@@ -739,7 +803,7 @@ export class AudioEngine {
     return this.onsetCounts[i] ?? 0
   }
 
-  value(key: ReactionKey, opts: { band?: [number, number]; trigger?: SnapTrigger; stem?: Stem } = {}) {
+  value(key: ReactionKey, opts: { band?: [number, number]; trigger?: SnapTrigger; stem?: Stem; pulsePreset?: PulsePreset } = {}) {
     switch (key) {
       case 'db': return this.level
       case 'low-freq': return this.low
@@ -750,7 +814,10 @@ export class AudioEngine {
       case 'kick': return Math.max(this.env[0], this.bandEnergy[0])
       // the same two sources, kept apart: the attack is the onset envelope, the sustain is the band's
       // own level. Each channel gets its own clamp in the chain, so neither steals the range.
-      case 'pulse-attack': return this.env[0]
+      case 'pulse-attack': {
+        const preset = opts.pulsePreset ?? 'default'
+        return this.pulseEnv[PULSE_ORDER.indexOf(preset)] ?? this.env[0]
+      }
       case 'pulse-sustain': return this.bandEnergy[0]
       case 'snare': return Math.max(this.env[1], this.bandEnergy[1])
       case 'hihat': return Math.max(this.env[2], this.bandEnergy[2])
@@ -813,6 +880,10 @@ export class AudioEngine {
     this.onsetCounts.fill(0)
     this.level = this.low = this.high = 0
     this.env.fill(0)
+    this.pulseEnv.fill(0)
+    this.bpmConfidenceScore = 0
+    this.bpmLockedDetected = false
+    this.bpmAnchor = 0
     this.wave.fill(0)
     this.freq.fill(0)
     this.snap.fill(0)
@@ -832,6 +903,7 @@ export class AudioEngine {
     this.low = approach(this.low, 0, dt, 0.04, 0.2)
     this.high = approach(this.high, 0, dt, 0.04, 0.2)
     for (let i = 0; i < 4; i++) this.env[i] *= Math.exp(-dt / RELEASE[i])
+    for (let i = 0; i < 3; i++) this.pulseEnv[i] *= Math.exp(-dt / (PULSE_PRESETS[PULSE_ORDER[i]].releaseMs / 1000))
     this.wave.fill(0)
   }
 
@@ -888,7 +960,7 @@ export class AudioEngine {
     if (this.onsetTimes.length > 12) this.onsetTimes.shift()
     if (this.onsetTimes.length < 4) return
     const intervals: number[] = []
-    for (let i = 1; i < this.onsetTimes.length; i++) {
+    for (let i = Math.max(1, this.onsetTimes.length - 8); i < this.onsetTimes.length; i++) {
       let ioi = this.onsetTimes[i] - this.onsetTimes[i - 1]
       if (ioi <= 0.05) continue
       while (ioi < 60 / 180) ioi *= 2
@@ -899,11 +971,14 @@ export class AudioEngine {
     const mean = intervals.reduce((a, b) => a + b, 0) / intervals.length
     const bpm = Math.round((60 / mean) * 10) / 10
     if (bpm >= 60 && bpm <= 180) this.detectedBpm = bpm
+    this.bpmConfidenceScore = scoreBpmConfidence(intervals)
+    this.bpmLockedDetected = isBpmLocked(this.bpmConfidenceScore, intervals.length)
   }
 
   private bpmPulse() {
-    const bpm = this.bpm ?? 82
-    const phase = (this.currentTime * bpm) / 60
+    const bpm = this.bpm
+    if (bpm == null || !this.bpmLocked) return 0
+    const phase = bpmBeatOf(this.currentTime, this.bpmAnchor, bpm)
     const v = 1 - (phase - Math.floor(phase))
     return clamp01(v * v)
   }

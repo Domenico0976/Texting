@@ -1,16 +1,19 @@
 import { cn } from '../lib/cn'
-import { groupMeta, type CellGroup } from '../canvas/lib/cell-group'
+import { groupMeta, type CellGroup, type CellNames } from '../canvas/lib/cell-group'
 import { Icon } from './Icon'
 import { Text } from './atoms'
 
 export function CellGroupCard({
   group,
   active,
+  cellNames,
   onSelect,
   onMenu,
 }: {
   group: CellGroup
   active: boolean
+  /** T170: coordinate -> layer name, shown instead of the bare 1·1 coordinates. */
+  cellNames?: CellNames
   onSelect: () => void
   onMenu: () => void
 }) {
@@ -46,7 +49,7 @@ export function CellGroupCard({
         </button>
       </div>
       <Text variant="caption" tone="muted" className="cell-group-card__meta truncate">
-        {groupMeta(group)}
+        {groupMeta(group, cellNames)}
       </Text>
     </div>
   )

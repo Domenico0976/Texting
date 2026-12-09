@@ -12,6 +12,9 @@ import { Toolbar, type ToolId } from '../ui/Toolbar'
 import { Tooltip } from '../ui/Tooltip'
 import { Inspector } from '../ui/Inspector'
 import { PanelsGallery } from './GalleryPanels'
+import { ReactivityPrototype } from './ReactivityPrototype'
+import { ElementTransformProbe } from './ElementTransformProbe'
+import { CellOverrideProbe } from './CellOverrideProbe'
 
 const COLORS = [
   'bg',
@@ -95,6 +98,12 @@ export function Gallery() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme
   }, [theme])
+
+  useEffect(() => {
+    const anchor = window.location.hash === '#as-09' ? 'as-09' : window.location.hash === '#as-08' ? 'as-08' : window.location.hash === '#as-07' ? 'as-07' : null
+    if (!anchor) return
+    requestAnimationFrame(() => document.getElementById(anchor)?.scrollIntoView({ block: 'start' }))
+  }, [])
 
   return (
     <div className="min-h-full" style={{ background: 'var(--bg)', color: 'var(--fg)' }}>
@@ -370,13 +379,13 @@ export function Gallery() {
               <Text variant="caption" tone="muted">
                 Collapsed
               </Text>
-              <Toolbar tool={tool} expanded={false} />
+              <Toolbar tool={tool} />
             </div>
             <div className="flex flex-col items-center gap-2">
               <Text variant="caption" tone="muted">
-                Expanded
+                Cell mode
               </Text>
-              <Toolbar tool={tool} expanded onSelect={setTool} />
+              <Toolbar tool={tool} cellMode onSelect={setTool} />
             </div>
             <div className="flex flex-col items-start gap-2">
               <Text variant="caption" tone="muted">
@@ -410,6 +419,24 @@ export function Gallery() {
         </Section>
 
         <PanelsGallery />
+
+        <div id="as-07">
+          <Section title="AS-07 — Reactivity panel per source" note="prototype · mock data · gallery only">
+            <ReactivityPrototype />
+          </Section>
+        </div>
+
+        <div id="as-08">
+          <Section title="AS-08 — Element transform slice" note="real renderer · mock onsets · grid untouched">
+            <ElementTransformProbe />
+          </Section>
+        </div>
+
+        <div id="as-09">
+          <Section title="AS-09 — Cell override slice" note="real renderer · element moves · centre cell stays at base">
+            <CellOverrideProbe />
+          </Section>
+        </div>
 
         <Section title="Check B — what to verify" note="components approved; organisms batch 1">
           <ol className="flex list-decimal flex-col gap-2 pl-5">

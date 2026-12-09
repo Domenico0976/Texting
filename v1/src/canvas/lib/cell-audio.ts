@@ -8,12 +8,13 @@ export const canonicalCellAudio = (cell: CellModulation): CellAudioDelta => ({
   aspect: cell.aspectDelta,
   rotation: cell.rotationDelta,
   opacity: -cell.alphaDelta,
+  offsetX: cell.offsetX,
+  offsetY: cell.offsetY,
+  offsetMaskX: cell.offsetMaskX,
+  offsetMaskY: cell.offsetMaskY,
   padding: cell.paddingDelta,
   innerRadius: -cell.innerRadiusDelta,
-  goopDiameter: cell.goopDiameterDelta,
   goopForce: cell.goopForceDelta,
-  goopDecay: cell.goopDecayDelta,
-  bridgePinch: cell.bridgePinchDelta,
 })
 
 /** Key audio by stable identity before movement commits the destination grid. */

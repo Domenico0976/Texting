@@ -21,18 +21,26 @@ export const makeUniforms = (
   junctionTex?: THREE.DataTexture,
   surfaceTex?: THREE.DataTexture,
   kineticTex?: THREE.DataTexture,
+  motionTex?: THREE.DataTexture,
 ) => ({
   time: uniform(0), px: uniform(1),
   // grid
   cols: uniform(5), rows: uniform(5), outsideFill: uniform(0), outsideWrap: uniform(0),
+  // T151: per-axis wrap from the element loop edge. `outsideWrap` is the canvas-wide mode; the field
+  // reads max of the two so a single-axis loop clips only the other border.
+  wrapX: uniform(0), wrapY: uniform(0),
   // global fallbacks for cells outside the packed field (radii are in cell units)
   cornerRadius: uniform(0.5), innerRadius: uniform(0.5), padding: uniform(0),
   // lines
   gridOn: uniform(1), gridWidth: uniform(1.2), borderOn: uniform(1), borderWidth: uniform(1.6),
   lineColor: uniform(new THREE.Color('#202020')), lineOpacity: uniform(0.9), gridOverInk: uniform(1),
-  // circles
+  // circles (the empty-cell guide previews the real cell body)
   circles: uniform(1), circleStroke: uniform(1.8), circleScale: uniform(1), circleFill: uniform(0),
   circleFillColor: uniform(new THREE.Color('#ffffff')), circleInFilled: uniform(0),
+  /** T176: fallback body of an empty cell (half extent, roundness) when it has no packed primitive */
+  guideBase: uniform(new THREE.Vector2(0.5, 0.5)),
+  /** T183: the pointer's brush block (cell bounds), so hover works on empty cells too */
+  hoverMin: uniform(new THREE.Vector2(-10, -10)), hoverMax: uniform(new THREE.Vector2(-10, -10)), hoverOn: uniform(0),
   // look
   ink: uniform(new THREE.Color('#202020')), paper: uniform(new THREE.Color('#e8e5e8')),
   grain: uniform(0.35), grainScale: uniform(1.5), grainFine: uniform(0.15), inkGrain: uniform(0.08), grainTime: uniform(0),
@@ -47,12 +55,13 @@ export const makeUniforms = (
   vignette: uniform(0.15), vignetteRadius: uniform(0.4), filmGrain: uniform(0.02), dither: uniform(1),
   // frame
   framePadding: uniform(0.06), offset: uniform(new THREE.Vector2(0, 0)), zoom: uniform(1), aa: uniform(0.8),
+  // element transform: applied while sampling, never by scaling the canvas or writing the grid
+  elementOffset: uniform(new THREE.Vector2(0, 0)), elementOpacity: uniform(1), elementWrap: uniform(new THREE.Vector2(0, 0)), elementGridOffset: uniform(new THREE.Vector2(0, 0)), elementGridWrap: uniform(new THREE.Vector2(0, 0)),
   // selected-cell audio reactivity
-  selectedCell: uniform(new THREE.Vector2(-1, -1)), selectedOn: uniform(0), selectedScale: uniform(1), shapeOn: uniform(0), audioAmt: uniform(0), grainAmt: uniform(0), shapeAmt: uniform(0), bandAmt: uniform(0), roamSeed: uniform(0), roamPhase: uniform(0), shapePhase: uniform(0), ringOn: uniform(0), radiusCells: uniform(1.5),
+  selectedCell: uniform(new THREE.Vector2(-1, -1)), selectedOn: uniform(0), shapeOn: uniform(0), audioAmt: uniform(0), grainAmt: uniform(0), shapeAmt: uniform(0), bandAmt: uniform(0), roamSeed: uniform(0), roamPhase: uniform(0), shapePhase: uniform(0), ringOn: uniform(0), radiusCells: uniform(1.5),
   scatter: uniform(0.4),
   // global junction fallback and profile
-  goop: uniform(0), goopHeight: uniform(0.6), goopProfile: uniform(0.65), goopStrength: uniform(1), goopDecay: uniform(0.35),
-  goopProfileMode: uniform(0), joinAttack: uniform(1), joinRelease: uniform(1), diagonalGoop: uniform(0),
+  goop: uniform(0), goopProfile: uniform(0.65), diagonalGoop: uniform(0),
   // debug
   showField: uniform(0), showCells: uniform(0),
   grid: texture(tex),
@@ -60,6 +69,7 @@ export const makeUniforms = (
   primitiveField: texture(primitiveTex ?? tex),
   junctionField: texture(junctionTex ?? tex),
   surfaceField: texture(surfaceTex ?? tex),
+  motionField: texture(motionTex ?? tex),
   kineticMap: texture(kineticTex ?? tex),
 })
 export type Uniforms = ReturnType<typeof makeUniforms>
@@ -68,6 +78,41 @@ const hueRotate = (c: any, a: any) => {
   const k = vec3(0.57735)
   const ca = cos(a), sa = sin(a)
   return c.mul(ca).add(cross(k, c).mul(sa)).add(k.mul(dot(k, c)).mul(float(1).sub(ca)))
+}
+
+/**
+ * T176: rounded-box SDF of a cell body. The parameters are the packed primitive values
+ * (size already carries scale and padding, roundness, aspect, rotation) or the global fallback.
+ */
+const cellBodySdf = (qq: any, size: any, round: any, aspect: any, rotation: any) => {
+  const hx0 = size.mul(0.5).mul(aspect.mul(0.5).add(1))
+  const hy0 = size.mul(0.5).mul(float(1).sub(aspect.mul(0.5)))
+  const cs = cos(rotation), sn = sin(rotation)
+  // T188: same fit as the ink body (field.ts): a rotated, wide body never pokes out of its cell
+  const extentX = cs.abs().mul(hx0).add(sn.abs().mul(hy0))
+  const extentY = sn.abs().mul(hx0).add(cs.abs().mul(hy0))
+  const fit = min(1, min(float(0.5).div(extentX.max(0.0001)), float(0.5).div(extentY.max(0.0001))))
+  const hx = hx0.mul(fit), hy = hy0.mul(fit)
+  const cr = min(hx, hy).mul(round)
+  const rx = qq.x.mul(cs).add(qq.y.mul(sn))
+  const ry = qq.y.mul(cs).sub(qq.x.mul(sn))
+  const b = vec2(rx.abs(), ry.abs()).sub(vec2(hx.sub(cr), hy.sub(cr)))
+  return length(max(b, vec2(0, 0))).add(min(max(b.x, b.y), 0)).sub(cr)
+}
+
+/**
+ * T176: the body of one cell. The packed primitive wins when present; an empty cell has none,
+ * so the global base (guideBase) stands in for it.
+ */
+const primBodySdf = (U: any, qq: any, prim: any) => {
+  const has = step(0.0001, prim.x)
+  return cellBodySdf(
+    qq,
+    mix(U.guideBase.x.mul(2), prim.x, has),
+    mix(U.guideBase.y, prim.y, has),
+    prim.z.mul(has),
+    prim.w.mul(has),
+  )
 }
 
 export const buildPicture = (U: Uniforms) => {
@@ -88,11 +133,23 @@ export const buildPicture = (U: Uniforms) => {
     const S = screenSize
     const pPx = uv().mul(S)
     const short = min(S.x, S.y)
-    const padPx = U.framePadding.mul(short)
+    // T180: reserve room for the effect spill so the canvas never cuts the glow.
+    const effectSpill = U.effectSize.mul(U.px).add(8).mul(step(0.001, U.glowAmt.add(U.shadowAmt)))
+    const padPx = max(U.framePadding.mul(short), effectSpill)
     const cellPx = min(S.x.sub(padPx.mul(2)).div(U.cols), S.y.sub(padPx.mul(2)).div(U.rows)).mul(U.zoom).max(1)
     const gridPx = vec2(U.cols, U.rows).mul(cellPx)
     const origin = S.sub(gridPx).mul(0.5).add(U.offset.mul(short))
-    const cu = pPx.sub(origin).div(cellPx)          // unwarped: the grid before the manipulation
+    const cuRaw = pPx.sub(origin).div(cellPx)       // unwarped: the grid before the manipulation
+    // T157/spec 141: scale and rotation are a per-cell resample baked into the packed textures
+    // (element-resample.ts). The only live warp left is the element translation (pan); the grid
+    // texture, fill and identity stay untouched, and the grid layer never takes the pan.
+    const cuElement = cuRaw.sub(U.elementOffset)
+    // Loop edge mode wraps the whole grid on the selected axes; the pointer applies the same wrap.
+    // `cu` is the INK coordinate (element transform + ink wrap). `cuGrid` is the GRID layer: it only
+    // takes the grid offset/wrap (loop), so default/pingpong move the ink while the grid stays intact.
+    const cu = mix(cuElement, mod(cuElement, vec2(U.cols, U.rows)), U.elementWrap)
+    const cuGridRaw = cuRaw.sub(U.elementGridOffset)
+    const cuGrid = mix(cuGridRaw, mod(cuGridRaw, vec2(U.cols, U.rows)), U.elementGridWrap)
     // Debug ring follows the same selected-cell radius as the kinetic map.
     const dSel = vec2(cu.x.sub(U.selectedCell.x.add(0.5)), cu.y.sub(U.selectedCell.y.add(0.5)))
     const sigma = max(U.radiusCells, 0.25).mul(0.5)
@@ -101,6 +158,7 @@ export const buildPicture = (U: Uniforms) => {
       hit.assign(U.selectedOn.mul(exp(dSel.x.mul(dSel.x).add(dSel.y.mul(dSel.y)).div(sigma.mul(sigma).mul(-2.0)))))
     })
     const c = kineticAt(cu)
+    const cGrid = kineticAt(cuGrid)
     const ij = floor(c)
     const f0 = c.sub(ij)
     // Per-cell wobble of the intra-cell coordinate. The hash is per cell (two independent draws, one
@@ -117,17 +175,26 @@ export const buildPicture = (U: Uniforms) => {
     })
     const c2 = ij.add(f)
     const q = f.sub(0.5)
+    // T160: the ink moves with the pan, the CELL LATTICE does not. The lattice (rings, discs,
+    // gridlines) samples the grid layer (cuGrid); the ink marks (hover, flash, active frame) sample
+    // the ink layer (cu). The scatter is baked into the texture, so scale/rotation show in both.
+    const ijGrid = floor(cGrid)
+    const qGrid = cGrid.sub(ijGrid).sub(0.5)
     const self = cellAt(ij)
+    const selfGrid = cellAt(ijGrid)
     const selected = max(step(abs(ij.x.sub(U.selectedCell.x)), 0.1).mul(step(abs(ij.y.sub(U.selectedCell.y)), 0.1)).mul(U.selectedOn), step(0.5, self.a))
     const half = vec2(U.cols, U.rows).mul(0.5)
-    const rectD = max(abs(cu.sub(half)).sub(half).x, abs(cu.sub(half)).sub(half).y).mul(cellPx)   // px, + outside
+    const rectD = max(abs(cuGrid.sub(half)).sub(half).x, abs(cuGrid.sub(half)).sub(half).y).mul(cellPx)   // px, + outside
     const aaPx = U.aa.mul(U.px)
     const aaC = aaPx.div(cellPx)
     // T96 superseded T122c: frame-exact mask. Full paint through the frame line,
     // cut in the AA pixel outside; no feather inside, so tangent contacts render
     // whole (no halo feet, no notch on the line). The field clip already bounds ink.
     const rectMask = float(1).sub(smoothstep(float(0), aaPx, rectD))
-    const emptyMask = float(1).sub(step(0.5, self.r)).mul(rectMask)
+    // T161: the lattice ring crossfades with the cell's presence (the texture carries fill * fade):
+    // at rest r is 0 or 1 so the mask is exactly the old binary one; mid-transition it blends.
+    const ringFade = float(1).sub(smoothstep(float(0), float(0.5), selfGrid.r))
+    const emptyMask = ringFade.mul(rectMask)
     // No stubs at the frame: guides die one half-width before the edge,
     // so with `borders` off the rim is clean; the outer frame belongs to `border` alone.
     const stubGw = U.gridWidth.mul(U.px).mul(0.5)
@@ -140,7 +207,6 @@ export const buildPicture = (U: Uniforms) => {
     const c2Field = mix(cu, c2, insideGrid)
     const field = fieldAt(c2Field)
     const d = field.x, opacity = field.y, fillet = field.z
-    const Cf = step(0.5, field.w)
     // Print grain, per cell: the same seeded hash of the cell index moves the ink edge in or out and
     // darkens or thins the ink. It is an ink property, not a geometry one, so it cannot tear or
     // collapse a stroke; it reads as cells printed at different pressure. Gated by scatter * |amount|:
@@ -160,9 +226,13 @@ export const buildPicture = (U: Uniforms) => {
     // path would composite to on a dark page; the canvas here is opaque.)
     const col = paper.toVar()
 
-    // inscribed circle in empty cells: optional fill, then the ring (drawn after the ink)
-    const circ = length(q).sub(U.circleScale.mul(0.5))
+    // inscribed guide in empty cells: optional fill, then the ring (drawn after the ink).
+    // T176: the guide is the real cell body, read from the packed primitive (size carries the
+    // base scale and padding, plus roundness/aspect/rotation), so per-cell overrides show too.
+    // An empty cell has no primitive yet: fall back to the global base (guideBase), and hide the
+    // guide with the grid (gridOn): it is a grid element, not a separate layer.
     const strokeHalf = U.circleStroke.mul(U.px).div(cellPx).mul(0.5)
+    const circ = primBodySdf(U, qGrid, U.primitiveField.sample(ijGrid.add(0.5).div(GRID_MAX)))
     const ring = float(1).sub(smoothstep(strokeHalf.sub(aaC), strokeHalf.add(aaC), abs(circ)))
     const disc = float(1).sub(smoothstep(aaC.negate(), aaC, circ))
     col.assign(mix(col, U.circleFillColor, disc.mul(U.circleFill).mul(emptyMask)))
@@ -181,34 +251,54 @@ export const buildPicture = (U: Uniforms) => {
     const sh = float(1).sub(smoothstep(0, sizeC, d2)).mul(U.shadowAmt).mul(effectOpacity)
     const gl = exp(max(d, 0).div(sizeC).negate()).mul(U.glowAmt).mul(opacity)
     const spill = sizePx.add(length(U.shadowOffset).mul(U.px))
-    const effectMask = float(1).sub(smoothstep(spill.sub(aaPx), spill.add(aaPx), rectD))
-    col.assign(mix(col, U.effectColor, clamp(sh.add(gl), 0, 1).mul(effectMask)))
+    // T180: the shadow keeps its tight bound, the glow fades over the whole spill instead of
+    // being cut in one AA pixel (the hard edge the user saw at the cell border).
+    const shadowMask = float(1).sub(smoothstep(spill.sub(aaPx), spill.add(aaPx), rectD))
+    const glowMask = float(1).sub(smoothstep(float(0), spill.max(0.001), rectD))
+    col.assign(mix(col, U.effectColor, clamp(sh.mul(shadowMask).add(gl.mul(glowMask)), 0, 1)))
 
     // ink: density carries the same per-cell grain, so a cell is not just displaced but printed
     // darker or thinner than its neighbour
     const inkCol = U.ink.mul(float(1).add(fine.mul(U.inkGrain).mul(0.6)).add(cellTone.mul(0.6).mul(printGrain)))
     col.assign(mix(col, inkCol, inkMask.mul(opacity)))
 
+    // T177: hover (pointer, preset row or layer row) is the cell body outline plus a light tint,
+    // over ink too so the cell about to be erased stays visible; painted cells flash.
+    // T183: the pointer's block is drawn analytically (it must show on empty cells too, which
+    // have no packed texel); the focus cells from preset/layer rows still ride the hover channel.
+    // T184/T187: the marker is the brush block - a 2D square from hoverMin to hoverMax.
+    // T189: drawn BEFORE the guide ring: the ring has the same radius as the guide and used to
+    // erase it (the orange outline replaced the guide instead of highlighting it).
+    const hoverIdx = vec2(floor(cGrid.x), floor(cGrid.y))
+    const inBlockX = step(U.hoverMin.x, hoverIdx.x).mul(step(hoverIdx.x, U.hoverMax.x))
+    const inBlockY = step(U.hoverMin.y, hoverIdx.y).mul(step(hoverIdx.y, U.hoverMax.y))
+    const pointerCell = inBlockX.mul(inBlockY).mul(U.hoverOn)
+    const hoverAmt = clamp(self.g.add(pointerCell), 0, 1)
+    const hoverHalf = strokeHalf.mul(2.5)
+    const hoverRing = float(1).sub(smoothstep(hoverHalf.sub(aaC), hoverHalf.add(aaC), circ.abs()))
+    // T186: the tint follows the cell body, so the marker is one shape with its colouring
+    // (a square tint under a rounded outline read as a ring with its own corner radius).
+    const insideBody = float(1).sub(smoothstep(float(0), aaC, max(circ, 0)))
+    col.assign(mix(col, U.hoverColor, hoverAmt.mul(U.hover).mul(0.22).mul(insideBody).mul(rectMask)))
+    col.assign(mix(col, U.hoverColor, hoverAmt.mul(U.hover).mul(hoverRing).mul(rectMask)))
+    col.assign(mix(col, U.hoverColor, self.b.mul(U.flash).mul(rectMask)))
+
     // circle ring: line colour in empty cells (but not in a fillet quadrant, where the ink edge takes its
     // place), paper colour cut into filled cells when asked. Guide tips die before the frame
     // (same stubMask as the grid lines) so with `borders` off no guide touches the rim.
-    const circleMask = max(emptyMask.mul(float(1).sub(fillet)), Cf.mul(U.circleInFilled).mul(rectMask)).mul(U.circles).mul(stubMask)
-    const ringCol = mix(U.lineColor, paper, Cf.mul(U.circleInFilled))
+    const circleMask = max(emptyMask.mul(float(1).sub(fillet)), float(1).sub(ringFade).mul(U.circleInFilled).mul(rectMask)).mul(U.circles).mul(U.gridOn).mul(stubMask)
+    const ringCol = mix(U.lineColor, paper, float(1).sub(ringFade).mul(U.circleInFilled))
     col.assign(mix(col, ringCol, ring.mul(circleMask).mul(U.lineOpacity)))
-
-    // the hovered cell tints (over ink too, so the cell about to be erased is visible); painted cells flash
-    col.assign(mix(col, U.hoverColor, self.g.mul(U.hover).mul(0.5).mul(rectMask)))
-    col.assign(mix(col, U.hoverColor, self.b.mul(U.flash).mul(rectMask)))
     // gridlines inside the rect and the border on its edge, over or under the ink
     // gridlines: interior cell borders only — the outer frame belongs to `border`
     // alone, so the two stay separately adjustable (gridWidth vs borderWidth)
     // and no thick outer grid ring ever sits over the edge ink.
-    const nix = floor(c.x.add(0.5))
-    const niy = floor(c.y.add(0.5))
+    const nix = floor(cGrid.x.add(0.5))
+    const niy = floor(cGrid.y.add(0.5))
     const interiorX = step(0.5, nix).mul(step(nix, U.cols.sub(0.5)))
     const interiorY = step(0.5, niy).mul(step(niy, U.rows.sub(0.5)))
-    const vDist = abs(c.x.sub(nix)).mul(cellPx)
-    const hDist = abs(c.y.sub(niy)).mul(cellPx)
+    const vDist = abs(cGrid.x.sub(nix)).mul(cellPx)
+    const hDist = abs(cGrid.y.sub(niy)).mul(cellPx)
     const gw = U.gridWidth.mul(U.px).mul(0.5)
     const vLine = float(1).sub(smoothstep(gw.sub(aaPx), gw.add(aaPx), vDist)).mul(interiorX)
     const hLine = float(1).sub(smoothstep(gw.sub(aaPx), gw.add(aaPx), hDist)).mul(interiorY)
@@ -222,9 +312,14 @@ export const buildPicture = (U: Uniforms) => {
     col.assign(mix(col, vec3(1.0, 0.35, 0.12), hit.mul(U.showField).mul(0.18)))
     const ringD = abs(hit.sub(0.5))
     col.assign(mix(col, vec3(0.55, 0.36, 0.96), float(1).sub(smoothstep(float(0.0), float(0.05), ringD)).mul(U.ringOn).mul(hit.max(0.05))))
-    // selected cell keeps a visible frame even when the audio scale is at rest
-    const selEdge = float(1).sub(smoothstep(gw, gw.add(aaPx), float(0.5).sub(max(abs(q.x), abs(q.y)))))
+    // selected cell keeps a visible frame even when the audio scale is at rest. q is in cell units, so
+    // the line half-width must be converted from pixels as well; using `gw` directly filled the cell.
+    const selGw = gw.div(cellPx)
+    const selEdge = float(1).sub(smoothstep(selGw, selGw.add(aaC), float(0.5).sub(max(abs(q.x), abs(q.y)))))
     col.assign(mix(col, U.hoverColor, selEdge.mul(selected).mul(rectMask).mul(0.9)))
+
+    // whole-element opacity: fade everything the element contributed back to the paper before grading
+    col.assign(mix(paper, col, clamp(U.elementOpacity, 0, 1)))
 
     // grade: brightness, contrast, gamma, saturation, hue
     col.assign(col.mul(U.brightness))

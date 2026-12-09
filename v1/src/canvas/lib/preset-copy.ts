@@ -41,7 +41,7 @@ export const PRESET_COPY: PresetCopy[] = [
   },
   {
     id: 'Pulse', engine: 'kick', reactTo: 'kick', verb: 'add', badge: 'KICK',
-    bandNote: 'The kick body drives it; the band level is the floor, so sustained parts still move.',
+    bandNote: 'Attack and sustain are analysis-owned; the preset and gate are the trim.',
     kind: 'pulse',
     extra: { title: 'Pulse', badge: 'ADD', params: ['Curve', 'Attack', 'Sustain'], note: 'Curve is live. Attack and Sustain are two channels with a clamp each, so the hits and the sustained part both move. Hold and retrigger are not wired.' },
     wired: true,
@@ -72,14 +72,14 @@ export const PRESET_COPY: PresetCopy[] = [
   },
   {
     id: 'BPM', engine: 'bpm', reactTo: 'bpm', verb: 'replace', badge: 'REPLACE',
-    bandNote: 'Tempo is synthetic: the band only shapes the LFO.',
+    bandNote: 'Tempo is detected live; division, phase and manual BPM are the trim.',
     replace: 'Response', kind: 'bpm',
     extra: { title: 'Tempo', badge: 'REPLACE', params: ['Division', 'Swing', 'Quantize'], note: 'The tempo grid replaces the envelope.' },
     wired: true,
   },
   {
     id: 'Snap & Hold', engine: 'snap-hold', reactTo: 'snap-hold', verb: 'replace', badge: 'REPLACE',
-    bandNote: 'The trigger picks the band: kick by default.',
+    bandNote: 'The trigger is BPM or dB; the level is sampled and held.',
     replace: 'Response', kind: 'snap',
     extra: { title: 'Snap', badge: 'REPLACE', params: ['Interval', 'Hold'], note: 'The signal is held for 0.25 s after the trigger, then released. Steps force the hold; interval is not wired.' },
     wired: true,

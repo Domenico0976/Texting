@@ -6,22 +6,59 @@ export function InspectorRow({
   label,
   children,
   modulated,
+  active,
   hint,
+  overridden,
   action,
   className,
+  onMenu,
+  onDiamond,
 }: {
   label: string
   children: ReactNode
   modulated?: boolean
+  /** a bound field is non-zero right now: the diamond lights up */
+  active?: boolean
   hint?: string
+  /** T163: the value was edited on the selected cells: an orange mark next to the name */
+  overridden?: boolean
   action?: ReactNode
   className?: string
+  /** T143: right-click or Shift+F10 opens the Reactivity menu at this row. */
+  onMenu?: (pos: { x: number; y: number }) => void
+  /** T143: a bound row's diamond opens the binding's source panel. */
+  onDiamond?: () => void
 }) {
+  const openMenu = (el: HTMLElement) => {
+    if (!onMenu) return
+    const rect = el.getBoundingClientRect()
+    onMenu({ x: rect.left + 16, y: rect.bottom })
+  }
   return (
-    <div className={cn('row', className)} title={hint}>
+    <div
+      className={cn('row', active && 'row--field-active', className)}
+      title={hint}
+      onContextMenu={onMenu ? (event) => { event.preventDefault(); openMenu(event.currentTarget) } : undefined}
+      tabIndex={onMenu ? 0 : undefined}
+      onKeyDown={onMenu ? (event) => {
+        if (event.key === 'F10' && event.shiftKey) { event.preventDefault(); openMenu(event.currentTarget) }
+      } : undefined}
+    >
       <span className="row__label t-body flex items-center gap-1.5">
         {label}
-        {modulated ? <ModulationDiamond /> : null}
+        {overridden ? (
+          <span className="row__override" role="img" aria-label="Parameter overridden" title="Parameter overridden" />
+        ) : null}
+        {modulated ? (onDiamond ? (
+          <button
+            type="button"
+            className="mod-diamond-btn"
+            aria-label={`Open reactivity for ${label}`}
+            onClick={(event) => { event.preventDefault(); onDiamond() }}
+          >
+            <ModulationDiamond className={active ? 'mod-diamond--active' : undefined} />
+          </button>
+        ) : <ModulationDiamond className={active ? 'mod-diamond--active' : undefined} />) : null}
       </span>
       <span className="flex min-w-0 flex-1 items-center gap-2">{children}</span>
       {action ? <span className="flex items-center">{action}</span> : null}

@@ -17,10 +17,6 @@ export type FieldSampleInput = {
   outsideFill?: number
   wrapX?: boolean
   wrapY?: boolean
-  goopHeight?: number
-  goopProfileMode?: number
-  joinAttack?: number
-  joinRelease?: number
   diagonalGoop?: boolean
   heightmap?: HeightmapRef
 }
@@ -165,8 +161,11 @@ export const samplePackedCellField = (input: FieldSampleInput): FieldSample => {
     const radius = 0
     distance = Math.max(distance, roundedBox(input.x - cols / 2, input.y - rows / 2, cols / 2, rows / 2, radius))
   } else {
-    if (!input.wrapX) distance = Math.max(distance, input.x - cols, -input.x, 0)
-    if (!input.wrapY) distance = Math.max(distance, input.y - rows, -input.y, 0)
+    // T150/F7: clip only the axis that does not wrap. The unconditional `0` used to force
+    // `distance >= 0` on the wrapped path too, so a single-axis loop left the whole field empty
+    // (no ink for the pointer and for the SVG export).
+    if (!input.wrapX) distance = Math.max(distance, input.x - cols, -input.x)
+    if (!input.wrapY) distance = Math.max(distance, input.y - rows, -input.y)
   }
 
   const self = read(ix, iy)

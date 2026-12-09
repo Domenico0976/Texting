@@ -102,16 +102,25 @@ Full table in `AUDIO-MAP.md`:
 3. Real screens + calibrated panels -> Check C (current review).
 4. Only after C: audio layer (expanded dock, analyser, modulation, ReactTo picker).
 
-## 8. Current status (2026-12-04)
+## 8. Current status (2026-12-06)
 
 Built in code (`v1/src`):
 - Foundations: tokens, Inter Variable bundled, type 16 base, 8px scale.
 - Atoms: all of section 2, plus `ModulationDiamond` and `ValueInput` (typed value, Enter/blur commit, arrows, Esc reset).
 - Components: all of section 3; `Slider` has horizontal + vertical orientations, track 6, knob 20, editable value; `Knob` is 40 (md) / 28 (sm).
-- Organisms: `NavRail`, `Panel`, `SettingsPanel`, `ShortcutsPanel`, `ProjectsPanel`, `Toolbar`, `Inspector` (312 panel + 48 rail, Grid columns/rows), `CanvasStage` (V0 port, fills the canvas area via container query), `AudioDock` (collapsed + presets-only expanded), `ReactToPicker` (**4 columns**), `PickCells` (480×480 overlay).
+- Organisms: `NavRail`, `Panel`, `SettingsPanel`, `ShortcutsPanel`, `ProjectsPanel`, `Toolbar`, `Inspector` (312 panel + 48 rail, Grid columns/rows), `CanvasStage` (V0 port, fills the canvas area via container query), `AudioDock` (collapsed + presets-only expanded), `ReactToPicker` (**4 columns**), `PickCells` (480×480 overlay), `CanvasCellPicker` (picks on the live canvas), `PreviewCanvas` (real render, seeded cells, live audio, linked-cell orange overlay, autoplay/hoverPlay).
 - Molecules: `CellGroupCard` (170×72, State Default/Selected, Theme), `CellGroupMenu` (160×64, Modify/Delete).
 - Screens: Editor, Library, Settings; dev switcher.
-- Gallery: foundations, atoms, components, **panels batch** — CellGroupCard/Menu, PickCells, ReactToPicker 4 columns, Frequency (Figma head/plot/bands/footer), Range (head + chip, travel handles), Reactivity responsive split/stacked (rail/Sources + sections), Advanced shared per-target (inspector + reactivity contexts), with live state.
-- Audio: engine (level/kick/bass), modulation rows, ReactTo picker + cell groups, dock presets; pause resets to base.
+- Gallery: foundations, atoms, components, **panels batch** — CellGroupCard/Menu, PickCells, ReactToPicker 4 columns, Frequency (Figma head/plot/bands/footer), Range (head + chip, travel handles), Reactivity responsive split/stacked (rail/Sources + sections), Advanced shared per-target (element/cell movement, rotation, scale, opacity; inspector vs reactivity; audio link + depth readout + per-param diamonds), with live state. Editor-only: `CanvasCellPicker` (canvas pick mode) and `PreviewCanvas` (ReactTo hover preview).
+- Audio: engine (level/low/high + onsets), `AnalysisFrame` (BPM confidence/lock/phase, Pulse presets,
+  Snap & hold), signed `depth` rows, per-source Reactivity panel (BPM division, Pulse preset/gate,
+  Snap BPM/dB), ReactTo picker + cell groups, dock presets. A single `presetRuntime` path; the legacy
+  `#0` chain and the `shape.size` alias are retired. Pause/disable/remove return to base; element
+  transform and cell overrides never write the grid.
+
+Verified 2026-12-07: 26 pure tests in `v1/` (`npm test`, node --test) on `modulation`, `preset-row` and
+`modulated-feed`; typecheck, build. The "18 pure + 23 runtime" numbers above belong to the V0 suite in
+`V0/Shape-Editor/src/lib/`; they do not run against V1 code. Runtime coverage of `preset-runtime` lands with
+T141 (absolute `range`).
 
 Next: Scenes/timeline view, dock error/empty states, V1 cell-group persistence, full panel wiring, export.

@@ -16,7 +16,7 @@ export const ADVANCED_PANEL_BY_SECTION: Record<string, AdvancedPanelId> = {
 }
 
 /** Simple Glyph knobs that belong to the junction system; highlighted while the Junctions panel is open. */
-export const JUNCTION_LINKED_PROPS = ['goop', 'goopStrength', 'goopDecay', 'goopProfile'] as const
+export const JUNCTION_LINKED_PROPS = ['goop', 'goopProfile'] as const
 
 export const isAdvancedPanelOpen = (state: AdvancedPanelState, id: AdvancedPanelId): boolean =>
   state.open === id

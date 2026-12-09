@@ -6,6 +6,7 @@
 // the reason (membershipRule: no invented targets). Cell scope is picked
 // on canvas (A2); the picker keeps the row's cells and reports the count.
 import type { PropertyPath } from '../canvas/lib/modulation'
+import { CONTROLLED_PATHS } from '../canvas/lib/modulation-catalog.ts'
 
 export type ReactScope = 'shape' | 'cells'
 
@@ -29,7 +30,7 @@ const movement = (
   direction: 'left' | 'right' | 'up' | 'down',
 ): Pick<ReactLeaf, 'motion' | 'direction'> => ({ motion, direction })
 
-export const REACT_TREE: ReactElement[] = [
+export const REACT_TREE_UNGUARDED: ReactElement[] = [
   {
     id: 'shape',
     label: 'Shape',
@@ -40,11 +41,11 @@ export const REACT_TREE: ReactElement[] = [
         label: 'Parameters',
         desc: 'Numeric properties of the shape.',
         leaves: [
-          { id: 'offsetX', label: 'Offset X', group: 'Transform', target: 'cell.offsetX', scope: 'cells', ...movement('whole', 'right'), wired: true },
-          { id: 'offsetY', label: 'Offset Y', group: 'Transform', target: 'cell.offsetY', scope: 'cells', ...movement('whole', 'down'), wired: true },
-          { id: 'scale', label: 'Scale', group: 'Transform', target: 'shape.size', scope: 'shape', wired: true },
-          { id: 'rotation', label: 'Rotation', group: 'Transform', target: 'cell.rotation', scope: 'cells', wired: true },
-          { id: 'opacity', label: 'Opacity', group: 'Transform', target: 'cell.opacity', scope: 'cells', wired: true },
+          { id: 'offsetX', label: 'Offset X', group: 'Transform', target: 'element.offsetX', scope: 'shape', ...movement('whole', 'right'), wired: true },
+          { id: 'offsetY', label: 'Offset Y', group: 'Transform', target: 'element.offsetY', scope: 'shape', ...movement('whole', 'down'), wired: true },
+          { id: 'scale', label: 'Scale', group: 'Transform', target: 'element.scale', scope: 'shape', wired: true },
+          { id: 'rotation', label: 'Rotation', group: 'Transform', target: 'element.rotation', scope: 'shape', wired: true },
+          { id: 'opacity', label: 'Opacity', group: 'Transform', target: 'element.opacity', scope: 'shape', wired: true },
         ],
       },
       {
@@ -109,6 +110,25 @@ export const REACT_TREE: ReactElement[] = [
     ],
   },
 ]
+
+/**
+ * T148 guard: a leaf is offered only when the runtime is wired AND this build has a knob for that
+ * exact path. T149 mounted the per-cell rows; the Cells movement offsets still have no knob.
+ */
+const CONTROLLED = new Set<string>(CONTROLLED_PATHS)
+const offered = (leaf: ReactLeaf): ReactLeaf =>
+  leaf.target && leaf.wired && !CONTROLLED.has(leaf.target)
+    ? { ...leaf, wired: false, note: 'Runtime target, but this build has no knob for it' }
+    : leaf
+
+const withGuard = (tree: ReactElement[]): ReactElement[] =>
+  tree.map((element) => ({
+    ...element,
+    branches: element.branches.map((branch) => ({ ...branch, leaves: branch.leaves.map(offered) })),
+  }))
+
+/** The guarded view the picker reads. The literal above stays intact for editing. */
+export const REACT_TREE: ReactElement[] = withGuard(REACT_TREE_UNGUARDED)
 
 export type ReactSelection = {
   elementId: string
