@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  DEFAULT_BAND, DEFAULT_REACTIVITY, clampBand, clampDepthFor, depthSpanFor, makePresetRow, pathLabel,
-  rowEffectParam, rowTarget, rowTargetKey, rowTargetLabel, targetForPath, targetTaken, toggleRowCell,
+  DEFAULT_BAND, DEFAULT_REACTIVITY, clampBand, clampDepthFor, clampRowSignal, depthSpanFor, makePresetRow, pathLabel,
+  rangeFor, rowEffectParam, rowTarget, rowTargetKey, rowTargetLabel, targetForPath, targetTaken, toggleRowCell,
   validatePresetRow, type PresetPath,
 } from './preset-row.ts'
 import { DEFAULT_ROW_ANALYSIS } from './analysis.ts'
@@ -22,10 +22,29 @@ test('a new row joins path and source with playable defaults', () => {
   assert.deepEqual(row.modulations, [])
   assert.deepEqual(row.reactivity, DEFAULT_REACTIVITY)
   assert.deepEqual(row.analysis, DEFAULT_ROW_ANALYSIS)
+  assert.deepEqual(row.signal, {}, 'T203: no response trim until edited')
   assert.equal(pathLabel(path), 'Grid / Chladni')
   assert.equal(targetForPath(path), 'cell.size')
   assert.equal(targetForPath({ scene: 'Grid', element: 'Glyph', param: 'Line width' }), 'grid.lineWidth')
   assert.equal(targetForPath({ scene: 'Grid', element: 'Glyph', param: 'Unknown' }), 'cell.size')
+})
+
+test('T211: a target change gets a window for its own type', () => {
+  assert.deepEqual(rangeFor('element.rotation'), [0, 360])
+  assert.deepEqual(rangeFor('element.scale'), [1, 3])
+  assert.deepEqual(rangeFor('element.opacity'), [1, 0])
+  assert.deepEqual(rangeFor('shape.padding'), [0, 0.3])
+  assert.deepEqual(rangeFor('cell.size'), [1, 0])
+  assert.deepEqual(rangeFor('cell.opacity'), [1, 0])
+})
+
+test('T203: the response trims stay sparse and clamped', () => {
+  assert.deepEqual(clampRowSignal({ threshold: 2, attack: -1, release: 0.2 }), { threshold: 1, attack: 0, release: 0.2 })
+  assert.deepEqual(clampRowSignal(undefined), {})
+  assert.deepEqual(clampRowSignal({ threshold: Number.NaN }), {})
+  assert.deepEqual(clampRowSignal({ autoGain: false }), { autoGain: false }, 'the auto gain switch survives')
+  const row = makePresetRow('r1', path, 'dB', { signal: { threshold: 0.3 } })
+  assert.deepEqual(row.signal, { threshold: 0.3 })
 })
 
 test('band and sensitivity clamp into their declared units', () => {

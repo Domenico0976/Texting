@@ -182,7 +182,9 @@ export const buildPicture = (U: Uniforms) => {
     const qGrid = cGrid.sub(ijGrid).sub(0.5)
     const self = cellAt(ij)
     const selfGrid = cellAt(ijGrid)
-    const selected = max(step(abs(ij.x.sub(U.selectedCell.x)), 0.1).mul(step(abs(ij.y.sub(U.selectedCell.y)), 0.1)).mul(U.selectedOn), step(0.5, self.a))
+    // T193: a cell is framed only when it is selected (the A channel). An audio binding keeps its
+    // own target for the bump (`hit`), but it does not paint a frame on the canvas at rest.
+    const selected = step(0.5, self.a)
     const half = vec2(U.cols, U.rows).mul(0.5)
     const rectD = max(abs(cuGrid.sub(half)).sub(half).x, abs(cuGrid.sub(half)).sub(half).y).mul(cellPx)   // px, + outside
     const aaPx = U.aa.mul(U.px)
@@ -269,17 +271,21 @@ export const buildPicture = (U: Uniforms) => {
     // T184/T187: the marker is the brush block - a 2D square from hoverMin to hoverMax.
     // T189: drawn BEFORE the guide ring: the ring has the same radius as the guide and used to
     // erase it (the orange outline replaced the guide instead of highlighting it).
-    const hoverIdx = vec2(floor(cGrid.x), floor(cGrid.y))
+    // T215: the block arrives in display space of the INK layer (main.tsx maps source -> display),
+    // so compare it with the warped ink coordinate the texture is sampled at, not the grid lattice.
+    const hoverIdx = ij
     const inBlockX = step(U.hoverMin.x, hoverIdx.x).mul(step(hoverIdx.x, U.hoverMax.x))
     const inBlockY = step(U.hoverMin.y, hoverIdx.y).mul(step(hoverIdx.y, U.hoverMax.y))
     const pointerCell = inBlockX.mul(inBlockY).mul(U.hoverOn)
     const hoverAmt = clamp(self.g.add(pointerCell), 0, 1)
-    const hoverHalf = strokeHalf.mul(2.5)
+    // T194: a light touch - the marker must stay visible without repainting the cell, so the
+    // tint is faint and the ring thin; the real canvas stays readable under it.
+    const hoverHalf = strokeHalf.mul(2)
     const hoverRing = float(1).sub(smoothstep(hoverHalf.sub(aaC), hoverHalf.add(aaC), circ.abs()))
     // T186: the tint follows the cell body, so the marker is one shape with its colouring
     // (a square tint under a rounded outline read as a ring with its own corner radius).
     const insideBody = float(1).sub(smoothstep(float(0), aaC, max(circ, 0)))
-    col.assign(mix(col, U.hoverColor, hoverAmt.mul(U.hover).mul(0.22).mul(insideBody).mul(rectMask)))
+    col.assign(mix(col, U.hoverColor, hoverAmt.mul(U.hover).mul(0.1).mul(insideBody).mul(rectMask)))
     col.assign(mix(col, U.hoverColor, hoverAmt.mul(U.hover).mul(hoverRing).mul(rectMask)))
     col.assign(mix(col, U.hoverColor, self.b.mul(U.flash).mul(rectMask)))
 

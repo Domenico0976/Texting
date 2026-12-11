@@ -42,8 +42,9 @@ const step = (rows: PresetRowLike[], filledCells: { x: number; y: number }[]) =>
 
 test('cell.padding shrinks the primitive and never inverts it', () => {
   const rows = step([row('cell.padding', [{ x: 2, y: 2 }])], [{ x: 2, y: 2 }])
-  const delta = rows.cells['2:2']?.paddingDelta ?? 0
-  assert.ok(delta > 0, 'the padding delta reaches the cell')
+  // T208: the range modulation writes the absolute padding
+  const delta = rows.cells['2:2']?.absolute?.padding ?? 0
+  assert.ok(delta > 0, 'the padding value reaches the cell')
   const effective = resolveCellFrames({
     globals: defaultCellGlobals(),
     overrides: new Map(),
@@ -76,9 +77,9 @@ test('cell geometry deltas land in their packed channel, not in position', () =>
   ], [{ x: 2, y: 2 }, { x: 3, y: 2 }, { x: 2, y: 3 }])
   const cell = rows.cells['2:2']
   assert.ok(cell, 'the picked cell receives the modulations')
-  assert.ok(Math.abs(cell.radiusDelta) > 0)
-  assert.ok(Math.abs(cell.innerRadiusDelta) > 0)
-  assert.ok(Math.abs(cell.goopForceDelta) > 0)
+  assert.ok(Math.abs(cell.absolute?.roundness ?? 0) > 0)
+  assert.ok(Math.abs(cell.absolute?.innerRadius ?? 0) > 0)
+  assert.ok(Math.abs(cell.absolute?.goopForce ?? 0) > 0)
   assert.equal(cell.offsetX ?? 0, 0, 'geometry never moves the cell')
   assert.equal(cell.offsetMaskX ?? 0, 0)
 })

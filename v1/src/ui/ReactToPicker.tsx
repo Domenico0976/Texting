@@ -5,19 +5,12 @@
 // already used by another group is disabled with the owner.
 import { useEffect, useState } from 'react'
 import { REACT_TREE, locateLeaf, type ReactLeaf } from '../audio/reactTo'
-import {
-  createGroup,
-  editGroupCells,
-  groupOwner,
-  type CellCoord,
-  type CellGroup,
-  type CellNames,
-} from '../canvas/lib/cell-group'
+import { groupOwner, type CellCoord, type CellGroup, type CellNames } from '../canvas/lib/cell-group'
 import { CellGroupCard } from './CellGroupCard'
 import { CellGroupMenu } from './CellGroupMenu'
 import { PickCells } from './PickCells'
 import { Button, IconButton } from './Button'
-import { Divider, Kbd, Text } from './atoms'
+import { Divider, Kbd, ModulationDiamond, Text } from './atoms'
 import { Icon } from './Icon'
 
 /** Lifts cell picking onto the real canvas: initial cells, title, confirm, cancel. */
@@ -28,52 +21,47 @@ export type OpenCellPicker = (
   onCancel: () => void,
 ) => void
 
-const DEMO_CELLS: CellCoord[] = [
-  { x: 2, y: 3 },
-  { x: 3, y: 3 },
-  { x: 2, y: 4 },
-]
-
 export function ReactToPicker({
   open,
   scene = 'Scene 1',
   initialTarget,
   initialScope,
-  initialCells,
-  cellCount = 0,
+  activeRowId,
+  groups,
   cellNames,
   style,
   openCellPicker,
   onPickingChange,
   onApply,
+  onGroupCreate,
+  onGroupCells,
+  onGroupDelete,
   onClose,
 }: {
   open: boolean
   scene?: string
   initialTarget: string | null
   initialScope: 'shape' | 'cells'
-  initialCells?: readonly CellCoord[]
-  cellCount?: number
+  /** the dock row this panel was opened from */
+  activeRowId: string
+  /** T192: the persistent groups = the cell-scope bindings; a group lives while its modulation does. */
+  groups: readonly CellGroup[]
   /** T170: coordinate -> layer name for the group cards. */
   cellNames?: CellNames
   style?: React.CSSProperties
   openCellPicker?: OpenCellPicker
   /** true while the canvas owns the pick surface (panel hidden) */
   onPickingChange?: (picking: boolean) => void
-  onApply: (leaf: ReactLeaf, elementLabel: string, branchLabel: string, cells: CellCoord[]) => void
+  onApply: (leaf: ReactLeaf, rowId: string) => void
+  /** returns the new group id so the picker can select it */
+  onGroupCreate: (cells: CellCoord[], leaf: ReactLeaf) => string | void
+  onGroupCells: (id: string, cells: CellCoord[]) => void
+  onGroupDelete: (id: string) => void
   onClose: () => void
 }) {
   const seed = locateLeaf(initialTarget, initialScope)
-  const seedCells = initialCells?.length
-    ? initialCells
-    : cellCount > 0
-      ? DEMO_CELLS.slice(0, Math.max(1, Math.min(DEMO_CELLS.length, cellCount)))
-      : []
   const [elementId, setElementId] = useState(seed.elementId)
-  const [groups, setGroups] = useState<CellGroup[]>(() => (
-    seedCells.length ? [createGroup(0, seedCells, seed.branchId, seed.leaf.id)] : []
-  ))
-  const [activeGroupId, setActiveGroupId] = useState<string | null>(() => groups[0]?.id ?? null)
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(activeRowId)
   const [branchId, setBranchId] = useState(seed.branchId)
   const [leafId, setLeafId] = useState(seed.leaf.id)
   const [picking, setPicking] = useState<{ mode: 'new' | 'edit'; groupId?: string } | null>(null)
@@ -104,14 +92,6 @@ export function ReactToPicker({
     setLeafId(group.leafId)
   }
 
-  const updateGroup = (id: string, patch: Partial<CellGroup>) => {
-    setGroups((prev) => prev.map((group) => (group.id === id ? { ...group, ...patch } : group)))
-    if (id === activeGroupId) {
-      if (patch.branchId) setBranchId(patch.branchId)
-      if (patch.leafId) setLeafId(patch.leafId)
-    }
-  }
-
   const onElement = (id: string) => {
     setElementId(id)
     setPicking(null)
@@ -129,23 +109,19 @@ export function ReactToPicker({
     const nextBranch = element.branches.find((item) => item.id === id) ?? element.branches[0]
     const nextLeaf = nextBranch.leaves.find((leaf) => leaf.wired) ?? nextBranch.leaves[0]
     setLeafId(nextLeaf.id)
-    if (isCell && activeGroup) updateGroup(activeGroup.id, { branchId: id, leafId: nextLeaf.id })
   }
 
   const onLeaf = (leaf: ReactLeaf) => {
     setLeafId(leaf.id)
-    if (isCell && activeGroup) updateGroup(activeGroup.id, { branchId: branch.id, leafId: leaf.id })
   }
 
+  // A group IS a binding now: picking cells edits the row, it does not stage a local copy.
   const commitPick = (cells: CellCoord[], mode: 'new' | 'edit', groupId?: string) => {
     if (!cells.length) return
-    if (mode === 'edit' && groupId) {
-      const group = groups.find((item) => item.id === groupId)
-      if (group) setGroups((prev) => prev.map((item) => (item.id === group.id ? editGroupCells(item, cells) : item)))
-    } else {
-      const group = createGroup(groups.length, cells, branch.id, current.id)
-      setGroups((prev) => [...prev, group])
-      setActiveGroup(group)
+    if (mode === 'edit' && groupId) onGroupCells(groupId, cells)
+    else {
+      const created = onGroupCreate(cells, current)
+      if (created) setActiveGroupId(created)
     }
     setPicking(null)
   }
@@ -169,12 +145,7 @@ export function ReactToPicker({
   }
 
   const deleteGroup = (id: string) => {
-    const next = groups.filter((group) => group.id !== id)
-    setGroups(next)
-    if (activeGroupId === id) {
-      if (next[0]) setActiveGroup(next[0])
-      else setActiveGroupId(null)
-    }
+    onGroupDelete(id)
     setMenuFor(null)
   }
 
@@ -291,7 +262,7 @@ export function ReactToPicker({
               const head = item.group !== lastGroup ? item.group : null
               lastGroup = item.group
               const owner = isCell && activeGroup
-                ? groupOwner(groups, activeGroup.id, branch.id, item.id)
+                ? groupOwner(groups, activeGroup.id, branch.id, item.id, activeGroup.cells)
                 : null
               const disabled = !item.wired || Boolean(owner)
               return (
@@ -311,7 +282,10 @@ export function ReactToPicker({
                   >
                     <span className="flex-1 text-left truncate">{item.label}</span>
                     {owner ? (
-                      <Text variant="caption" tone="muted" className="truncate max-w-[80px]">in use by {owner.label}</Text>
+                      <span className="flex items-center gap-1 flex-none">
+                        <ModulationDiamond className="mod-diamond--active" />
+                        <Text variant="caption" tone="muted" className="truncate">Action required</Text>
+                      </span>
                     ) : !item.wired ? (
                       <Text variant="caption" tone="muted">off</Text>
                     ) : item.id === current.id ? (
@@ -333,8 +307,7 @@ export function ReactToPicker({
             disabled={!canApply}
             onClick={() => {
               if (!current?.target) return
-              // T178: the picked cell group is part of the binding, not just a preview.
-              onApply(current, element.label, branch.label, isCell ? (activeGroup?.cells ?? []) : [])
+              onApply(current, isCell && activeGroup ? activeGroup.id : activeRowId)
             }}
           >
             Apply

@@ -12,12 +12,18 @@
 //   targets). No line params (band/range live in Frequency/Range).
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { PRESET_COPY } from '../canvas/lib/preset-copy'
+import { configFromPreset } from '../canvas/lib/audio'
 import type { Modulation } from '../canvas/lib/modulation'
+import { PROPERTY_SPAN, type PropertyPath } from '../canvas/lib/modulation'
+import type { ElementRange } from '../canvas/lib/element-resample'
 import { Button, IconButton } from './Button'
-import { Checkbox, Segmented, Slider } from './Controls'
+import { Checkbox, RangeSlider, Segmented, Slider, Switch } from './Controls'
 import { Badge, Divider, Text } from './atoms'
+import { Icon } from './Icon'
+import { LevelMeter, useLiveSample } from './LevelMeter'
 import { ValueInput } from './ValueInput'
-import { DEFAULT_REACTIVITY, depthSpanFor, rowTarget, type PresetRow, type RowReactivity } from '../canvas/lib/preset-row'
+import { targetDisplay } from './target-display'
+import { DEFAULT_REACTIVITY, RESPONSE_CHARACTERS, depthSpanFor, rowTarget, type PresetRow, type RowReactivity, type RowSignal } from '../canvas/lib/preset-row'
 import { BPM_DIVISIONS, DIVISION_BEATS, PULSE_PRESETS, type BpmDivision, type PulsePreset, type RowAnalysis, type SnapMode } from '../canvas/lib/analysis'
 import { AdvancedTargetPanel, type LinkKey, type LinkState, type ModPatch } from './AdvancedTarget'
 
@@ -365,44 +371,6 @@ function SourcePreview({ source, depth, bpm, division, snapMode, snapDivision, p
   )
 }
 
-function DepthControl({ value, target, onChange }: { value: number; target: string | null; onChange: (value: number) => void }) {
-  const [min, max] = depthSpanFor(target)
-  const pct = ((value - min) / (max - min)) * 100
-  const zero = ((0 - min) / (max - min)) * 100
-  const left = Math.min(pct, zero)
-  const width = Math.abs(pct - zero)
-  return (
-    <section className="dock-pop__card" aria-label="Depth">
-      <div className="dock-pop__cardhead">
-        <Text variant="body-strong">Depth</Text>
-        <Badge tone="accent">signed</Badge>
-      </div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <Text variant="caption" tone="muted">−</Text>
-        <div style={{ position: 'relative', flex: 1, height: 34 }}>
-          <div style={{ position: 'absolute', left: 0, right: 0, top: 14, height: 6, borderRadius: 999, background: 'var(--border)' }} />
-          <div style={{ position: 'absolute', left: `${left}%`, width: `${width}%`, top: 14, height: 6, borderRadius: 999, background: 'var(--selection-solid)' }} />
-          <div style={{ position: 'absolute', left: '50%', top: 8, height: 18, width: 1, background: 'var(--muted-fg)' }} />
-          <div style={{ position: 'absolute', left: `${pct}%`, top: 7, width: 12, height: 20, marginLeft: -6, borderRadius: 4, background: 'var(--fg)', border: '2px solid var(--bg)' }} />
-          <input
-            type="range"
-            min={min}
-            max={max}
-            step={target && target.includes('rotation') ? 1 : 0.01}
-            value={value}
-            aria-label="Depth"
-            onChange={(event) => onChange(Number(event.target.value))}
-            style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', opacity: 0, cursor: 'pointer' }}
-          />
-        </div>
-        <Text variant="caption" tone="muted">+</Text>
-        <ValueInput value={value} min={min} max={max} step={target && target.includes('rotation') ? 1 : 0.01} label="Depth value" width={62} onChange={onChange} />
-      </div>
-      <Text variant="caption" tone="muted">0 = no modulation. Positive raises the value; negative lowers it.</Text>
-    </section>
-  )
-}
-
 // One row idiom for the Reactivity cards: a muted field label, the control, a tabular value.
 function FieldRow({ label, value, children }: { label: string; value?: ReactNode; children?: ReactNode }) {
   return (
@@ -416,7 +384,7 @@ function FieldRow({ label, value, children }: { label: string; value?: ReactNode
   )
 }
 
-function ReactivitySections({ row, presetNote, manualBpm, detectedBpm, bpmConfidence, bpmPhase, bpmLocked, playing, status, onPatchReactivity, onPatchAnalysis, onDepth, onManualBpm }: {
+function ReactivitySections({ row, presetNote, manualBpm, detectedBpm, bpmConfidence, bpmPhase, bpmLocked, playing, status, onPatchReactivity, onPatchAnalysis, onPatchSignal, onPatchRange, onSensitivity, onManualBpm, elementRange }: {
   row: PresetRow
   presetNote: string
   manualBpm: number | null
@@ -428,16 +396,45 @@ function ReactivitySections({ row, presetNote, manualBpm, detectedBpm, bpmConfid
   status: 'idle' | 'loading' | 'ready' | 'error'
   onPatchReactivity: (patch: Partial<RowReactivity>) => void
   onPatchAnalysis: (patch: Partial<RowAnalysis>) => void
-  onDepth: (depth: number) => void
+  onPatchSignal: (patch: RowSignal) => void
+  onPatchRange: (range: [number, number]) => void
+  onSensitivity: (value: number) => void
   onManualBpm: (bpm: number | null) => void
+  elementRange?: ElementRange | null
 }) {
   const r = row.reactivity
   const analysis = row.analysis
   const target = rowTarget(row)
   const source = row.presetId
+  // T204: the modulation window. The depth is its width; the target's span is the track.
+  const range = row.modulations[0]?.reactivity.range ?? ([0, row.depth] as [number, number])
+  // T210: the range card is bounded by what the target can really reach (live pan / scale cap)
+  const spanOf = (t: string | null): [number, number] => {
+    const base = PROPERTY_SPAN[t as PropertyPath] ?? ([0, 1] as [number, number])
+    if (!t || !elementRange) return base
+    if (t === 'element.scale') return [base[0], Math.min(base[1], elementRange.scaleCap)]
+    if (t === 'element.offsetX') return elementRange.offsetX
+    if (t === 'element.offsetY') return elementRange.offsetY
+    return base
+  }
+  const rangeSpan = spanOf(target)
+  const rangeStep = Math.max(0.001, Math.round(((rangeSpan[1] - rangeSpan[0]) / 200) * 1000) / 1000)
   const bpm = manualBpm ?? detectedBpm ?? 120
   const manual = manualBpm != null
   const pulse = PULSE_PRESETS[analysis.pulsePreset] ?? PULSE_PRESETS.default
+  // T203: the Response block trims the source's own envelope; the row shows what the runtime reads.
+  const presetCopy = PRESET_COPY.find((p) => p.id === row.presetId)
+  const baseSignal = configFromPreset(presetCopy?.engine ?? 'level')
+  const signal = {
+    threshold: row.signal?.threshold ?? baseSignal.threshold,
+    attack: row.signal?.attack ?? baseSignal.attack,
+    release: row.signal?.release ?? baseSignal.release,
+  }
+  const character = (Object.keys(RESPONSE_CHARACTERS) as Array<keyof typeof RESPONSE_CHARACTERS>)
+    .reduce((best, key) =>
+      Math.abs(RESPONSE_CHARACTERS[key].threshold - signal.threshold) < Math.abs(RESPONSE_CHARACTERS[best].threshold - signal.threshold) ? key : best,
+    'mid')
+  const gated = signal.threshold > 0
   return (
     <div className="react-sections">
       <section className="dock-pop__card" aria-label="Source preview">
@@ -460,12 +457,62 @@ function ReactivitySections({ row, presetNote, manualBpm, detectedBpm, bpmConfid
         <Text variant="caption" tone="muted">{presetNote}</Text>
       </section>
 
-      <DepthControl value={row.depth} target={target} onChange={onDepth} />
+      <section className="dock-pop__card" aria-label="Range">
+        <div className="dock-pop__cardhead">
+          <Text variant="body-strong">Range</Text>
+          <Text variant="value">
+            {Math.min(range[0], range[1]).toFixed(2)} – {Math.max(range[0], range[1]).toFixed(2)}
+          </Text>
+        </div>
+        <RangeSlider
+          lo={Math.min(range[0], range[1])}
+          hi={Math.max(range[0], range[1])}
+          min={rangeSpan[0]}
+          max={rangeSpan[1]}
+          step={rangeStep}
+          onChange={onPatchRange}
+          label="Modulation range"
+        />
+        <Text variant="caption" tone="muted">The window the signal travels; the depth is its width.</Text>
+      </section>
 
       <section className="dock-pop__card" aria-label="Response">
         <div className="dock-pop__cardhead">
           <Text variant="body-strong">Response</Text>
-          <Text variant="value">{r.response.toFixed(2)} glide</Text>
+          <Segmented
+            value={character === 'tight' ? 'Tight' : character === 'soft' ? 'Soft' : 'Mid'}
+            options={['Tight', 'Mid', 'Soft']}
+            label="Response character"
+            onChange={(value) => onPatchSignal({ ...RESPONSE_CHARACTERS[value.toLowerCase() as keyof typeof RESPONSE_CHARACTERS] })}
+          />
+        </div>
+        <div className="dock-pop__row">
+          <Text variant="label" tone="muted">Threshold</Text>
+          <div className="param-control">
+            <Slider value={signal.threshold} min={0} max={1} step={0.01} showValue={false} width="fill" label="Response threshold" onChange={(v) => onPatchSignal({ threshold: v })} />
+            <ValueInput value={signal.threshold} min={0} max={1} step={0.01} label="Response threshold value" onChange={(v) => onPatchSignal({ threshold: v })} />
+          </div>
+        </div>
+        <div className="dock-pop__row">
+          <Text variant="label" tone="muted">Force</Text>
+          <div className="param-control">
+            <Slider value={row.sensitivity} min={0} max={100} step={1} showValue={false} width="fill" label="Force" onChange={onSensitivity} />
+            <ValueInput value={row.sensitivity} min={0} max={100} step={1} label="Force value" onChange={onSensitivity} />
+          </div>
+        </div>
+        <div className="dock-pop__row">
+          <Text variant="label" tone="muted">Attack</Text>
+          <div className="param-control">
+            <Slider value={signal.attack} min={0} max={1} step={0.005} showValue={false} width="fill" disabled={!gated} label="Response attack" onChange={(v) => onPatchSignal({ attack: v })} />
+            <ValueInput value={signal.attack} min={0} max={1} step={0.005} disabled={!gated} label="Response attack value" onChange={(v) => onPatchSignal({ attack: v })} />
+          </div>
+        </div>
+        <div className="dock-pop__row">
+          <Text variant="label" tone="muted">Release</Text>
+          <div className="param-control">
+            <Slider value={signal.release} min={0} max={1} step={0.005} showValue={false} width="fill" disabled={!gated} label="Response release" onChange={(v) => onPatchSignal({ release: v })} />
+            <ValueInput value={signal.release} min={0} max={1} step={0.005} disabled={!gated} label="Response release value" onChange={(v) => onPatchSignal({ release: v })} />
+          </div>
         </div>
         <div className="dock-pop__row">
           <Text variant="label" tone="muted">Curve</Text>
@@ -478,7 +525,7 @@ function ReactivitySections({ row, presetNote, manualBpm, detectedBpm, bpmConfid
             <ValueInput value={r.response} min={0} max={1} step={0.01} label="Response glide value" onChange={(v) => onPatchReactivity({ response: v })} />
           </div>
         </div>
-        <Text variant="caption" tone="muted">Sensitivity stays on the row; the analysis owns attack and release.</Text>
+        <Text variant="caption" tone="muted">Attack and release depend on the threshold.</Text>
       </section>
 
       {source === 'BPM' ? (
@@ -584,7 +631,82 @@ function ReactivitySections({ row, presetNote, manualBpm, detectedBpm, bpmConfid
  * host cannot fit it, the panel stacks to a single view with the Sources
  * panel on top. Only the selected source's settings are rendered.
  */
-export function ReactivityPanel({ row, presetNote, enabled, layout = 'auto', style, manualBpm, detectedBpm, bpmConfidence, bpmPhase, bpmLocked = true, playing, status, onPresetChange, onPatchReactivity, onPatchAnalysis, onDepth, onManualBpm, onToggleEnabled, onResetAudio, onClose }: {
+/** Live source level: rAF sampling, re-rendering only when the rounded value moves. */
+function LiveLevel({ sample, label }: { sample?: () => number; label: string }) {
+  const level = useLiveSample(sample)
+  return <LevelMeter level={level} label={label} showTicks={false} />
+}
+
+/** T205: the Reactivity calibration popover block (Molecule/ReactivityGlobalMenu). */
+function ReactivityCalibration({ enabled, depth, glide, scatter, speed, autoGain, depthSpan, sourceLabel, onDepth, onGlide, onScatter, onSpeed, onAutoGain, sample }: {
+  enabled: boolean
+  depth: number
+  glide: number
+  scatter: number
+  speed: number
+  autoGain?: boolean
+  depthSpan: [number, number]
+  sourceLabel: string
+  onDepth: (depth: number) => void
+  onGlide: (glide: number) => void
+  onScatter: (scatter: number) => void
+  onSpeed: (speed: number) => void
+  onAutoGain: (autoGain: boolean) => void
+  sample?: () => number
+}) {
+  return (
+    <section className="dock-pop__card" aria-label="Reactivity calibration">
+      <div className="dock-pop__cardhead">
+        <Text variant="body-strong">Reactivity calibration</Text>
+        <Badge tone={enabled ? 'accent' : 'neutral'}>{enabled ? 'ON' : 'OFF'}</Badge>
+      </div>
+      <div className="dock-pop__row">
+        <Text variant="label" tone="muted">Depth</Text>
+        <div className="param-control">
+          <Slider value={depth} min={depthSpan[0]} max={depthSpan[1]} step={0.01} showValue={false} width="fill" label="Calibration depth" onChange={onDepth} />
+          <ValueInput value={depth} min={depthSpan[0]} max={depthSpan[1]} step={0.01} label="Calibration depth value" onChange={onDepth} />
+        </div>
+      </div>
+      <div className="dock-pop__row">
+        <Text variant="label" tone="muted">Scatter</Text>
+        <div className="param-control">
+          <Slider value={scatter} min={0} max={1} step={0.01} showValue={false} width="fill" label="Calibration scatter" onChange={onScatter} />
+          <ValueInput value={scatter} min={0} max={1} step={0.01} label="Calibration scatter value" onChange={onScatter} />
+        </div>
+      </div>
+      <div className="dock-pop__row">
+        <Text variant="label" tone="muted">Speed</Text>
+        <div className="param-control">
+          <Slider value={speed} min={0.3} max={1.6} step={0.01} showValue={false} width="fill" label="Calibration speed" onChange={onSpeed} />
+          <ValueInput value={speed} min={0.3} max={1.6} step={0.01} label="Calibration speed value" onChange={onSpeed} />
+        </div>
+      </div>
+      <div className="dock-pop__row">
+        <Text variant="label" tone="muted">Glide</Text>
+        <div className="param-control">
+          <Slider value={glide} min={0} max={1} step={0.01} showValue={false} width="fill" label="Calibration glide" onChange={onGlide} />
+          <ValueInput value={glide} min={0} max={1} step={0.01} label="Calibration glide value" onChange={onGlide} />
+        </div>
+      </div>
+      <div className="dock-pop__row">
+        <Text variant="label" tone="muted">Auto gain</Text>
+        <Switch checked={autoGain ?? true} onChange={onAutoGain} label="Auto gain for this row" />
+      </div>
+      <div className="flex flex-col gap-1">
+        <div className="level-meter__head" aria-hidden="true">
+          <span>{sourceLabel}</span>
+          <span>live</span>
+        </div>
+        <LiveLevel sample={sample} label={`Live level of ${sourceLabel}`} />
+      </div>
+      <Text variant="caption" tone="muted">
+        Depth caps the amount; Scatter caps the radius and the grain; Speed scales the motion; Glide smooths the return.
+      </Text>
+    </section>
+  )
+}
+
+export function ReactivityPanel({ row, presetNote, enabled, layout = 'auto', style, manualBpm, detectedBpm, bpmConfidence, bpmPhase, bpmLocked = true, playing, status, onPresetChange, onPatchReactivity, onPatchAnalysis, onPatchSignal, onPatchRange, onSensitivity, onDepth, onManualBpm, onToggleEnabled, onResetAudio, onClose, sample, scatter = 0, speed = 1, autoGain, onScatter, onSpeed, onAutoGain, elementRange }: {
   row: PresetRow
   presetNote: string
   enabled: boolean
@@ -600,14 +722,47 @@ export function ReactivityPanel({ row, presetNote, enabled, layout = 'auto', sty
   onPresetChange: (presetId: string) => void
   onPatchReactivity: (patch: Partial<RowReactivity>) => void
   onPatchAnalysis: (patch: Partial<RowAnalysis>) => void
+  onPatchSignal: (patch: RowSignal) => void
+  onPatchRange: (range: [number, number]) => void
+  onSensitivity: (value: number) => void
   onDepth: (depth: number) => void
   onManualBpm: (bpm: number | null) => void
   onToggleEnabled: (enabled: boolean) => void
   onResetAudio: () => void
   onClose: () => void
+  /** live value of the row's source, 0..1 (calibration live row) */
+  sample?: () => number
+  /** T205: dancing base trims edited from the calibration menu */
+  scatter?: number
+  speed?: number
+  autoGain?: boolean
+  onScatter?: (scatter: number) => void
+  onSpeed?: (speed: number) => void
+  onAutoGain?: (autoGain: boolean) => void
+  /** T210: live element pan/scale ranges for the range card bounds */
+  elementRange?: ElementRange | null
 }) {
   const rootRef = useRef<HTMLDivElement>(null)
   const [narrow, setNarrow] = useState(false)
+  const [calibration, setCalibration] = useState(false)
+  // the calibration is a floating panel inside the reactivity section: outside click or Escape closes it
+  useEffect(() => {
+    if (!calibration) return
+    const onDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement
+      if (target.closest?.('.react-calibration, .calib-pill')) return
+      setCalibration(false)
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setCalibration(false)
+    }
+    document.addEventListener('pointerdown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [calibration])
   useEffect(() => {
     if (layout !== 'auto') return
     const parent = rootRef.current?.parentElement
@@ -619,6 +774,26 @@ export function ReactivityPanel({ row, presetNote, enabled, layout = 'auto', sty
     return () => ro.disconnect()
   }, [layout])
   const stacked = layout === 'stacked' || (layout === 'auto' && narrow)
+  const display = targetDisplay(rowTarget(row) ?? '')
+  const depthSpan = depthSpanFor(rowTarget(row))
+  const calibrationCard = calibration ? (
+    <ReactivityCalibration
+      enabled={enabled}
+      depth={row.depth}
+      glide={row.reactivity.response}
+      scatter={scatter}
+      speed={speed}
+      autoGain={autoGain}
+      depthSpan={depthSpan}
+      sourceLabel={row.presetId}
+      onDepth={onDepth}
+      onGlide={(glide) => onPatchReactivity({ response: glide })}
+      onScatter={(next) => onScatter?.(next)}
+      onSpeed={(next) => onSpeed?.(next)}
+      onAutoGain={(next) => onAutoGain?.(next)}
+      sample={sample}
+    />
+  ) : null
   const sections = (
     <ReactivitySections
       row={row}
@@ -632,24 +807,37 @@ export function ReactivityPanel({ row, presetNote, enabled, layout = 'auto', sty
       status={status}
       onPatchReactivity={onPatchReactivity}
       onPatchAnalysis={onPatchAnalysis}
-      onDepth={onDepth}
+      onPatchSignal={onPatchSignal}
+      onPatchRange={onPatchRange}
+      onSensitivity={onSensitivity}
       onManualBpm={onManualBpm}
+      elementRange={elementRange}
     />
   )
   return (
-    <div ref={rootRef} className={`panel dock-pop dock-pop--react${stacked ? ' dock-pop--react-stacked' : ''}`} role="dialog" aria-modal="false" aria-label={`Reactivity, ${row.presetId}`} style={style}>
+    <div ref={rootRef} className={`panel dock-pop dock-pop--react${stacked ? ' dock-pop--react-stacked' : ''}`} role="dialog" aria-modal="false" aria-label={`Reactivity, ${display.label}`} style={style}>
       <div className="panel__head">
-        <Text variant="subtitle" className="truncate">Reactivity</Text>
-        <Text variant="caption" tone="muted" aria-hidden="true">/</Text>
-        <Text variant="subtitle" className="truncate">{row.presetId}</Text>
+        <Icon name={display.icon} size={16} />
+        <Text variant="subtitle" className="truncate">{display.label}</Text>
         <span className="dock-head__spacer" aria-hidden="true" />
-        <span className="calib-pill" title="Audio calibration of the source preset">
+        <button
+          type="button"
+          className="calib-pill"
+          aria-expanded={calibration}
+          title="Audio calibration of the source preset"
+          onClick={() => setCalibration((value) => !value)}
+        >
           <span className="dot" aria-hidden="true" />
           Reactivity calibration
-        </span>
+        </button>
         <IconButton icon="x" label="Close reactivity" onClick={onClose} />
       </div>
       <Divider />
+      {calibrationCard ? (
+        <div className="react-calibration" role="dialog" aria-label="Reactivity calibration">
+          {calibrationCard}
+        </div>
+      ) : null}
       <div className="dock-pop__body">
         {stacked ? (
           <div className="react-stack">

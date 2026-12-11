@@ -13,18 +13,27 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { cn } from '../lib/cn'
 import { Badge, Divider, Dot, ModulationDiamond, Text } from './atoms'
 import { Button, IconButton } from './Button'
-import { Segmented, Slider, Switch } from './Controls'
+import { DegreeInput, NumberInput, Segmented, Slider, Switch } from './Controls'
 import { Knob } from './Knob'
 import { Select } from './Select'
 import { ValueInput } from './ValueInput'
 import { Icon, type IconName } from './Icon'
-import { InspectorRow, MiniThumb } from './Rows'
+import { InspectorRow, MiniThumb, SliderRow } from './Rows'
+import { RadiusControl } from './RadiusControl'
+import type { CornerIndex, CornerValues } from '../canvas/lib/corner-radius.ts'
+import { CellInfoBar } from './CellInfoBar'
 import { Tooltip } from './Tooltip'
 import { AdvancedTargetPanel, DEFAULT_BASE_ADV, type BaseAdv } from './AdvancedTarget'
 import { baseFromLive, liveValue } from '../canvas/lib/modulated-row'
 import { EMPTY_INSPECTOR_LIVE, type InspectorLive, type KnobReading, type ModEntry } from '../canvas/lib/modulated-feed'
 import type { ElementRange } from '../canvas/lib/element-resample'
-import { bindingRow, REACTIVITY_TAKEN } from '../canvas/lib/reactivity-assign'
+import { ANIMATION_PRESETS, DEFAULT_ANIMATION, type AnimationPreset, type EasingName } from '../canvas/lib/element-anim'
+import { bindingRow, canAssignBinding } from '../canvas/lib/reactivity-assign'
+import {
+  REACTIVITY_ACTION_LABEL, reactivityActions, selectionOwnership,
+  type ReactivityAction,
+} from '../canvas/lib/cell-reactivity'
+import { formatCells } from '../canvas/lib/cell-group'
 import { isControlled } from '../canvas/lib/modulation-catalog'
 import type { PresetRow } from '../canvas/lib/preset-row'
 import type { PropertyPath } from '../canvas/lib/modulation'
@@ -112,6 +121,35 @@ const ROW_ADV_TARGET: Record<string, string> = {
 
 const LINK_ALL = { range: true, band: true, motion: true, direction: true, edge: true }
 
+// S7: CSS timing functions mirroring the easing catalogue, for the preview strip.
+const EASING_CSS: Record<EasingName, string> = {
+  linear: 'linear',
+  'ease-in': 'ease-in',
+  'ease-out': 'ease-out',
+  'ease-in-out': 'ease-in-out',
+  'expo-out': 'cubic-bezier(0.16, 1, 0.3, 1)',
+  spring: 'cubic-bezier(0.34, 1.56, 0.64, 1)',
+}
+
+/** S7: the enter curve made visible - the cells light up in sequence with the preset's easing. */
+function AnimationPreview({ preset }: { preset: AnimationPreset }) {
+  return (
+    <div className="anim-preview" aria-hidden="true" key={preset.id}>
+      {[0, 1, 2, 3, 4].map((i) => (
+        <span
+          key={i}
+          className="anim-preview__cell"
+          style={{
+            animationDuration: `${preset.durationMs * 2}ms`,
+            animationDelay: `${i * preset.durationMs * 0.2}ms`,
+            animationTimingFunction: EASING_CSS[preset.enter],
+          }}
+        />
+      ))}
+    </div>
+  )
+}
+
 const GLYPHS = [
   { id: 'reference', name: 'Reference', seed: 3 },
   { id: 'heart', name: 'Heart', seed: 2 },
@@ -122,9 +160,11 @@ const GLYPHS = [
 ] as const
 
 const DEFAULTS = {
-  scale: 0,
+  // 1 = the full cell (the canonical default of cell.size), 0 = no ink
+  scale: 1,
   rotation: 0,
   opacity: 100,
+  animationPreset: 'smooth',
   padding: 0,
   ink: '#202020',
   paper: '#E8E5E8',
@@ -149,21 +189,23 @@ const DEFAULTS = {
   exportScale: '2x',
   exportFps: 30,
   transparent: false,
-  brushSize: 2,
-  strokeSmooth: 0,
-  strokeMode: 'freehand',
+  brushSize: 1,
 }
 
 export type InspectorValues = {
   scale: number
   rotation: number
   opacity: number
+  /** S7: id of the animation preset shared by manual edits and reactivity */
+  animationPreset: string
   padding: number
   ink: string
   paper: string
   offsetX: number
   offsetY: number
   cornerRadius: number
+  /** T200: per-corner factors of the cell roundness (TL TR BR BL), 1 = the shared radius */
+  cornerFactors?: CornerValues
   innerRadius: number
   /** T152: element-layer base (offset cells, rotation degrees, scale ratio, opacity percent) */
   elementOffsetX: number
@@ -190,11 +232,23 @@ export type InspectorSettings = {
   exportFps: number
   transparent: boolean
   brushSize: number
-  strokeSmooth: number
-  strokeMode: 'freehand' | 'dots'
   advanced: BaseAdv
   advancedTarget: string
 } & InspectorValues
+
+/** T195: the cell work session shown at the top of the Inspector, over every panel. */
+export type CellSelectionInfo = {
+  mode: 'pick' | 'edit'
+  title: string
+  /** S6/spec 144: the origin cell plus, when the registry knows it, where its ink is now. */
+  cells: { x: number; y: number; displayX?: number; displayY?: number; scene?: boolean }[]
+  /** T170: coordinate -> layer name for the chips. */
+  cellNames?: Record<string, string>
+  tool?: 'select' | 'cells'
+  onTool?: (tool: 'select' | 'cells') => void
+  onConfirm: () => void
+  onCancel: () => void
+}
 
 const EMPTY_IDS: readonly number[] = []
 const EMPTY_CELLS: readonly { x: number; y: number }[] = []
@@ -216,14 +270,6 @@ export function Inspector({
   canvasTool = 'select',
   brushSize: controlledBrushSize,
   onBrushSize,
-  strokeSmooth: controlledSmooth,
-  onStrokeSmooth,
-  strokeMode: controlledMode,
-  onStrokeMode,
-  hoverStrength: controlledHover,
-  onHoverStrength,
-  flashStrength: controlledFlash,
-  onFlashStrength,
   live = EMPTY_INSPECTOR_LIVE,
   feed,
   elementRange,
@@ -231,7 +277,6 @@ export function Inspector({
   onValues,
   glyph: controlledGlyph,
   onGlyph,
-  selectionLabel = 'No selection',
   cellGlobals = DEFAULT_CELL_GLOBALS,
   cellOverrides = EMPTY_CELL_OVERRIDES,
   selectedIds = EMPTY_IDS,
@@ -244,6 +289,7 @@ export function Inspector({
   bindings = EMPTY_ROWS,
   onAssignReactivity,
   onRemoveReactivity,
+  onCellReactivity,
   onOpenReactivity,
   onFill,
   onClear,
@@ -253,6 +299,7 @@ export function Inspector({
   onRows,
   onApply,
   onClose,
+  cellSelection,
 }: {
   height?: number | string
   columns?: number
@@ -262,14 +309,6 @@ export function Inspector({
   canvasTool?: CanvasToolId
   brushSize?: number
   onBrushSize?: (value: number) => void
-  strokeSmooth?: number
-  onStrokeSmooth?: (value: number) => void
-  strokeMode?: 'freehand' | 'dots'
-  onStrokeMode?: (value: 'freehand' | 'dots') => void
-  hoverStrength?: number
-  onHoverStrength?: (value: number) => void
-  flashStrength?: number
-  onFlashStrength?: (value: number) => void
   live?: InspectorLive
   /** T142: per-path resolved values (base + audio field). Absent = legacy live deltas only. */
   feed?: Record<string, KnobReading>
@@ -277,7 +316,6 @@ export function Inspector({
   onValues?: (patch: Partial<InspectorValues>) => void
   glyph?: string
   onGlyph?: (glyph: string) => void
-  selectionLabel?: string
   /** T149: the Cells rows read globals + the sparse per-id overrides of the current selection. */
   cellGlobals?: GlobalCellDefaults
   cellOverrides?: ReadonlyMap<number, CellOverride>
@@ -293,6 +331,8 @@ export function Inspector({
   bindings?: readonly PresetRow[]
   onAssignReactivity?: (target: PropertyPath, base: number, max: number, scope: 'shape' | 'cells', label: string) => void
   onRemoveReactivity?: (target: PropertyPath, scope: 'shape' | 'cells') => void
+  /** T192: the cell-group actions on the current selection (assign/add/ignore/merge/delete) */
+  onCellReactivity?: (action: ReactivityAction, target: PropertyPath, base: number, max: number, label: string) => void
   onOpenReactivity?: (rowId: string) => void
   /** T158: the live element ranges (pan per axis from the shape's exit, scale cap) */
   elementRange?: ElementRange | null
@@ -304,6 +344,8 @@ export function Inspector({
   onRows?: (value: number) => void
   onApply?: (settings: InspectorSettings) => void
   onClose?: () => void
+  /** T195: the cell session (picking or selection) pinned over every panel */
+  cellSelection?: CellSelectionInfo | null
 }) {
   const [innerTool, setInnerTool] = useState<Tool>('Tool')
   const tool = controlledTool ?? innerTool
@@ -315,6 +357,7 @@ export function Inspector({
     scale: DEFAULTS.scale,
     rotation: DEFAULTS.rotation,
     opacity: DEFAULTS.opacity,
+    animationPreset: DEFAULTS.animationPreset,
     padding: DEFAULTS.padding,
     ink: DEFAULTS.ink,
     paper: DEFAULTS.paper,
@@ -342,12 +385,18 @@ export function Inspector({
     onValues?.(patch)
   }
   const {
-    scale, rotation, opacity, padding, ink, paper,
+    scale, rotation, opacity, animationPreset, padding, ink, paper,
     offsetX, offsetY, cornerRadius, goop, invert, look,
     gridlines, vignette, lineOpacity, resolutionScale,
     goopProfile,
     elementOffsetX, elementOffsetY, elementRotation, elementScale, elementOpacity,
   } = vv
+  // S7: the preset is shared by the whole animation layer; the preview samples its enter curve.
+  const animation = ANIMATION_PRESETS.find((preset) => preset.id === animationPreset) ?? DEFAULT_ANIMATION
+  const setAnimationPreset = (label: string) => {
+    const found = ANIMATION_PRESETS.find((preset) => preset.label === label)
+    if (found) patchValues({ animationPreset: found.id })
+  }
   const setScale = (value: number) => patchValues({ scale: value })
   const setRotation = (value: number) => patchValues({ rotation: value })
   const setOpacity = (value: number) => patchValues({ opacity: value })
@@ -393,30 +442,6 @@ export function Inspector({
     setInnerBrushSize(value)
     onBrushSize?.(value)
   }
-  const [innerSmooth, setInnerSmooth] = useState(DEFAULTS.strokeSmooth)
-  const strokeSmooth = controlledSmooth ?? innerSmooth
-  const setStrokeSmooth = (value: number) => {
-    setInnerSmooth(value)
-    onStrokeSmooth?.(value)
-  }
-  const [innerMode, setInnerMode] = useState<'freehand' | 'dots'>(DEFAULTS.strokeMode as 'freehand' | 'dots')
-  const strokeMode = controlledMode ?? innerMode
-  const setStrokeMode = (value: 'freehand' | 'dots') => {
-    setInnerMode(value)
-    onStrokeMode?.(value)
-  }
-  const [innerHover, setInnerHover] = useState(1)
-  const hoverStrength = controlledHover ?? innerHover
-  const setHoverStrength = (value: number) => {
-    setInnerHover(value)
-    onHoverStrength?.(value)
-  }
-  const [innerFlash, setInnerFlash] = useState(0.6)
-  const flashStrength = controlledFlash ?? innerFlash
-  const setFlashStrength = (value: number) => {
-    setInnerFlash(value)
-    onFlashStrength?.(value)
-  }
   const [patternView, setPatternView] = useState<'List' | 'Grid'>('Grid')
   const [patternSel, setPatternSel] = useState<string>('heart')
   const [innerGlyph, setInnerGlyph] = useState('heart')
@@ -458,11 +483,15 @@ export function Inspector({
     return cellLive?.get(`${first.x}:${first.y}|${CELL_PROPERTIES[property].target}`)?.delta ?? 0
   }
 
-  // T143: the row menu writes a binding for that knob. The row that owns the path decides whether
-  // the menu offers Assign or Remove; the store stays in EditorScreen.
+  // T143: the row menu writes a binding for that knob. The row that owns the path decides which
+  // actions the menu offers; the store stays in EditorScreen.
+  // T191/T192: for cells the owner is the binding that overlaps the current selection, and the
+  // menu lists the actions the selection admits (assign / add / ignore / merge / delete).
   const [reactMenu, setReactMenu] = useState<{
     x: number; y: number; target: PropertyPath; base: number; max: number
-    scope: 'shape' | 'cells'; label: string; rowId: string | null
+    scope: 'shape' | 'cells'; label: string
+    actions: ReactivityAction[]
+    cells: { x: number; y: number }[]
   } | null>(null)
   const openReactMenu = (
     target: PropertyPath,
@@ -473,15 +502,18 @@ export function Inspector({
     pos: { x: number; y: number },
   ) => {
     if (!isControlled(target)) return
-    const owner = bindingRow(bindings, target, scope)
+    const cells = scope === 'cells' ? selectedCells : []
+    const actions: ReactivityAction[] = scope === 'cells'
+      ? reactivityActions(selectionOwnership(bindings, target, cells))
+      : canAssignBinding(bindings, target, scope) ? ['assign'] : ['delete']
     setReactMenu({
       x: Math.max(8, Math.min(pos.x, window.innerWidth - 244)),
       y: Math.max(8, Math.min(pos.y, window.innerHeight - 112)),
-      target, base, max, scope, label, rowId: owner?.id ?? null,
+      target, base, max, scope, label, actions, cells: [...cells],
     })
   }
   const openReactivityOf = (target: PropertyPath, scope: 'shape' | 'cells') => {
-    const owner = bindingRow(bindings, target, scope)
+    const owner = bindingRow(bindings, target, scope, scope === 'cells' ? selectedCells : undefined)
     if (owner) onOpenReactivity?.(owner.id)
   }
 
@@ -601,13 +633,12 @@ export function Inspector({
   }, [advOpen])
 
   const settings = (): InspectorSettings => ({
-    tool, canvasTool, scale, rotation, opacity, padding, ink, paper,
+    tool, canvasTool, scale, rotation, opacity, animationPreset, padding, ink, paper,
     offsetX, offsetY, cornerRadius: vv.cornerRadius, innerRadius: vv.innerRadius,
     elementOffsetX, elementOffsetY, elementRotation, elementScale, elementOpacity,
     goop, goopProfile,
     invert, look, gridlines, vignette, lineOpacity, resolutionScale,
     format, exportScale, exportFps, transparent, brushSize,
-    strokeSmooth, strokeMode,
     advanced: { ...advBase }, advancedTarget: advTarget,
   })
 
@@ -631,6 +662,13 @@ export function Inspector({
 
   const inkName = INKS.find((i) => i.value === ink)?.name ?? 'Custom'
   const paperName = PAPERS.find((p) => p.value === paper)?.name ?? 'Custom'
+  // T200: one engine radius, four editable corners. Linked keeps every corner equal (the factor is
+  // 1); unlinked stores the factors around the largest corner, so the audio keeps scaling them all.
+  const [cornersLinked, setCornersLinked] = useState(true)
+  const [activeCorner, setActiveCorner] = useState<CornerIndex>(0)
+  const cornerLive = liveValue(cornerRadius, live.cornerRadius, 0, 1)
+  const cornerFactors = vv.cornerFactors ?? [1, 1, 1, 1]
+  const cornerValues = cornerFactors.map((factor) => Math.min(1, cornerLive * factor)) as unknown as CornerValues
   const inkOptions = inkName === 'Custom' ? [...INKS.map((i) => i.name), 'Custom'] : INKS.map((i) => i.name)
   const paperOptions = paperName === 'Custom' ? [...PAPERS.map((p) => p.name), 'Custom'] : PAPERS.map((p) => p.name)
 
@@ -660,6 +698,7 @@ export function Inspector({
 
   // T162: cell mode is a consequence of the selection, not a dropdown.
   const cells = selectedCells.length > 0
+  // T196: the cell bar is the only place that counts the selection - no mirrored row here.
   const selectionSection = (
     <>
       <Text variant="label" tone="muted">
@@ -668,15 +707,6 @@ export function Inspector({
       <InspectorRow label="Ink">
         <Select value={inkName} options={inkOptions} width={120} label="Ink color" onChange={setInkName} />
       </InspectorRow>
-      {cells ? (
-        <InspectorRow label="Selection">
-          <Text variant="value" className="flex-1">{selectionLabel}</Text>
-        </InspectorRow>
-      ) : (
-        <Text variant="caption" tone="muted">
-          Ctrl+click a cell to start a selection. In cell mode: select or draw, then confirm.
-        </Text>
-      )}
     </>
   )
 
@@ -718,26 +748,50 @@ export function Inspector({
         onMenu={(pos) => openReactMenu('element.rotation', elementRotation, 360, 'shape', 'Element rotation', pos)}
         onDiamond={() => openReactivityOf('element.rotation', 'shape')}
       >
-        <Slider value={knobValue('element.rotation', elementRotation, 0, 0, 360, false)} min={0} max={360} onChange={setElementRotation} label="Element rotation" width="fill" unit="°" />
+        <DegreeInput
+          value={knobValue('element.rotation', elementRotation, 0, 0, 360, false)}
+          min={0}
+          max={360}
+          step={1}
+          onChange={setElementRotation}
+          label="Element rotation"
+        />
       </InspectorRow>
-      <InspectorRow
+      <SliderRow
         label="Scale"
+        value={knobValue('element.scale', elementScale, 0, 0, scaleCap, false)}
+        min={0}
+        max={scaleCap}
+        step={0.01}
+        onChange={setElementScale}
         modulated={knobAssigned('element.scale', false, false)}
         active={knobIsActive('element.scale', false, false)}
         onMenu={(pos) => openReactMenu('element.scale', elementScale, scaleCap, 'shape', 'Element scale', pos)}
         onDiamond={() => openReactivityOf('element.scale', 'shape')}
-      >
-        <Slider value={knobValue('element.scale', elementScale, 0, 0, scaleCap, false)} min={0} max={scaleCap} step={0.01} onChange={setElementScale} label="Element scale" width="fill" />
-      </InspectorRow>
-      <InspectorRow
+      />
+      <SliderRow
         label="Opacity"
+        // the knob feed for element.opacity is a 0..1 weight; the slider is percent
+        value={knobValue('element.opacity', elementOpacity / 100, 0, 0, 1, false) * 100}
+        min={0}
+        max={100}
+        unit="%"
+        onChange={setElementOpacity}
         modulated={knobAssigned('element.opacity', false, false)}
         active={knobIsActive('element.opacity', false, false)}
         onMenu={(pos) => openReactMenu('element.opacity', elementOpacity / 100, 1, 'shape', 'Element opacity', pos)}
         onDiamond={() => openReactivityOf('element.opacity', 'shape')}
-      >
-        <Slider value={knobValue('element.opacity', elementOpacity, 0, 0, 100, false)} min={0} max={100} onChange={setElementOpacity} label="Element opacity" width="fill" unit="%" />
+      />
+      <InspectorRow label="Motion">
+        <Select
+          value={animation.label}
+          options={ANIMATION_PRESETS.map((preset) => preset.label)}
+          width={120}
+          label="Motion preset"
+          onChange={setAnimationPreset}
+        />
       </InspectorRow>
+      <AnimationPreview preset={animation} />
     </>
   )
 
@@ -748,15 +802,11 @@ export function Inspector({
       <Text variant="label" tone="muted">
         Cells · base
       </Text>
-      <InspectorRow label="Cell scale">
-        <Slider value={scale} min={0} max={1} step={0.01} onChange={setScale} label="Cell scale" width="fill" />
-      </InspectorRow>
+      <SliderRow label="Cell scale" value={scale} min={0} max={1} step={0.01} onChange={setScale} />
       <InspectorRow label="Cell rotation">
-        <Slider value={rotation} min={-180} max={180} onChange={setRotation} label="Cell rotation" width="fill" unit="°" />
+        <DegreeInput value={rotation} min={-180} max={180} step={1} onChange={setRotation} label="Cell rotation" />
       </InspectorRow>
-      <InspectorRow label="Cell opacity">
-        <Slider value={opacity} min={0} max={100} onChange={setOpacity} label="Cell opacity" width="fill" unit="%" />
-      </InspectorRow>
+      <SliderRow label="Cell opacity" value={opacity} min={0} max={100} unit="%" onChange={setOpacity} />
     </>
   )
 
@@ -765,29 +815,53 @@ export function Inspector({
     const active = Math.abs(delta) > 1e-4
     // `value` is already the resolved per-cell value (override included); the delta is the live audio.
     const value = Math.min(row.max, Math.max(row.min, row.value + delta))
+    const hint = row.mixed ? 'Mix of settings in this cells selection' : undefined
+    const onMenu = (pos: { x: number; y: number }) =>
+      openReactMenu(CELL_PROPERTIES[row.property].target as PropertyPath, row.value, row.max, 'cells', row.label, pos)
+    const onDiamond = () => openReactivityOf(CELL_PROPERTIES[row.property].target as PropertyPath, 'cells')
+    // T198: an angle or a 0..1 weight reads better as the compact degree control.
+    if (row.property === 'rotation' || row.property === 'opacity') {
+      return (
+        <InspectorRow
+          key={row.property}
+          label={row.label}
+          modulated={cellAssigned?.[CELL_PROPERTIES[row.property].target] ?? false}
+          active={active}
+          overridden={row.overridden}
+          hint={hint}
+          onMenu={onMenu}
+          onDiamond={onDiamond}
+        >
+          <DegreeInput
+            value={value}
+            min={row.min}
+            max={row.max}
+            step={row.step}
+            unit={row.property === 'rotation' ? '°' : ''}
+            mixed={row.mixed}
+            onChange={(v) => onCellPatch?.(row.property, v - delta)}
+            label={row.label}
+          />
+        </InspectorRow>
+      )
+    }
     return (
-      <InspectorRow
+      <SliderRow
         key={row.property}
         label={row.label}
+        value={value}
+        min={row.min}
+        max={row.max}
+        step={row.step}
+        mixed={row.mixed}
+        onChange={(v) => onCellPatch?.(row.property, v - delta)}
         modulated={cellAssigned?.[CELL_PROPERTIES[row.property].target] ?? false}
         active={active}
         overridden={row.overridden}
-        hint={row.mixed ? 'Mix of settings in this cells selection' : undefined}
-        onMenu={(pos) => openReactMenu(CELL_PROPERTIES[row.property].target as PropertyPath, row.value, row.max, 'cells', row.label, pos)}
-        onDiamond={() => openReactivityOf(CELL_PROPERTIES[row.property].target as PropertyPath, 'cells')}
-      >
-        <Slider
-          value={value}
-          min={row.min}
-          max={row.max}
-          step={row.step}
-          onChange={(v) => onCellPatch?.(row.property, v - delta)}
-          label={row.label}
-          width="fill"
-          unit={row.property === 'rotation' ? '°' : undefined}
-          mixed={row.mixed}
-        />
-      </InspectorRow>
+        hint={hint}
+        onMenu={onMenu}
+        onDiamond={onDiamond}
+      />
     )
   }
 
@@ -799,27 +873,22 @@ export function Inspector({
     const delta = first ? cellLive?.get(`${first.x}:${first.y}|${target}`)?.delta ?? 0 : 0
     const value = Math.min(row.max, Math.max(row.min, row.value + delta))
     return (
-      <InspectorRow
+      <SliderRow
         key={row.property}
         label={row.label}
+        value={value}
+        min={row.min}
+        max={row.max}
+        step={row.step}
+        mixed={row.mixed}
+        onChange={(v) => onCellMotion?.(row.property, v - delta)}
         modulated={cellAssigned?.[target] ?? false}
         active={Math.abs(delta) > 1e-4}
         overridden={row.overridden}
         hint={row.mixed ? 'Mix of settings in this cells selection' : undefined}
         onMenu={(pos) => openReactMenu(target, row.value, 1, 'cells', row.label, pos)}
         onDiamond={() => openReactivityOf(target, 'cells')}
-      >
-        <Slider
-          value={value}
-          min={row.min}
-          max={row.max}
-          step={row.step}
-          onChange={(v) => onCellMotion?.(row.property, v - delta)}
-          label={row.label}
-          width="fill"
-          mixed={row.mixed}
-        />
-      </InspectorRow>
+      />
     )
   }
 
@@ -866,7 +935,7 @@ export function Inspector({
       </div>
       <Text variant="caption" tone="muted">
         {cells
-          ? 'Cell mode: select or draw cells from the toolbar, then confirm (Enter) or cancel (Esc).'
+          ? 'Cell mode: select or draw cells, then confirm (Enter) or cancel (Esc) in the cell bar.'
           : 'Ctrl+click selects cells. Left paints, right erases, shift toggles.'}
       </Text>
     </>
@@ -884,21 +953,7 @@ export function Inspector({
         <Text variant="label" tone="muted">
           Brush
         </Text>
-        <InspectorRow label="Size">
-          <Slider value={brushSize} min={1} max={12} step={1} onChange={setBrushSize} label="Brush size" width="fill" />
-        </InspectorRow>
-        <InspectorRow label="Hover">
-          <Slider value={hoverStrength} min={0} max={1} step={0.05} onChange={setHoverStrength} label="Hover preview strength" width="fill" />
-        </InspectorRow>
-        <InspectorRow label="Flash">
-          <Slider value={flashStrength} min={0} max={1} step={0.05} onChange={setFlashStrength} label="Paint flash strength" width="fill" />
-        </InspectorRow>
-        <InspectorRow label="Mode">
-          <Segmented value={strokeMode === 'freehand' ? 'Freehand' : 'Dots'} options={['Freehand', 'Dots']} label="Stroke mode" onChange={(v) => setStrokeMode(v === 'Dots' ? 'dots' : 'freehand')} />
-        </InspectorRow>
-        <InspectorRow label="Smooth">
-          <Slider value={strokeSmooth} min={0} max={0.95} step={0.05} onChange={setStrokeSmooth} label="Stroke smoothing" width="fill" />
-        </InspectorRow>
+        <SliderRow label="Brush size" value={brushSize} min={1} max={12} step={1} onChange={setBrushSize} />
       </section>
 
       <Divider />
@@ -939,14 +994,36 @@ export function Inspector({
   return (
     <div className="inspector" style={{ height }}>
       <div className="panel inspector__panel">
-        <div className="panel__head">
-          <Text variant="subtitle" className="panel__title">
-            {headTitle}
-          </Text>
-          <Badge tone="accent">{badgeLabel}</Badge>
-          <IconButton icon="x" label={`Close ${headTitle}`} onClick={onClose} />
-        </div>
-        <Divider />
+        {cellSelection ? (
+          <CellInfoBar
+            title={cellSelection.title}
+            cells={cellSelection.cells}
+            cellNames={cellSelection.cellNames}
+            confirmLabel={cellSelection.mode === 'pick' ? 'Create modulation' : 'Confirm edits'}
+            onConfirm={cellSelection.onConfirm}
+            onCancel={cellSelection.onCancel}
+          >
+            {cellSelection.mode === 'edit' && cellSelection.onTool ? (
+              <Segmented
+                value={cellSelection.tool === 'cells' ? 'Cells' : 'Select'}
+                options={['Select', 'Cells']}
+                label="Cell tool"
+                onChange={(value) => cellSelection.onTool?.(value === 'Cells' ? 'cells' : 'select')}
+              />
+            ) : null}
+          </CellInfoBar>
+        ) : (
+          <>
+            <div className="panel__head">
+              <Text variant="subtitle" className="panel__title">
+                {headTitle}
+              </Text>
+              <Badge tone="accent">{badgeLabel}</Badge>
+              <IconButton icon="x" label={`Close ${headTitle}`} onClick={onClose} />
+            </div>
+            <Divider />
+          </>
+        )}
         <div className="panel__body" role="tabpanel" aria-label={`${headTitle} panel`}>
           <div className="flex flex-col gap-4">
             {tool === 'Look' ? (
@@ -986,9 +1063,7 @@ export function Inspector({
                   <InspectorRow label="Grid lines">
                     <Switch checked={gridlines} onChange={setGridlines} label="Grid lines" />
                   </InspectorRow>
-                  <InspectorRow label="Vignette">
-                    <Slider value={vignette} min={0} max={100} onChange={setVignette} label="Vignette" width="fill" />
-                  </InspectorRow>
+                  <SliderRow label="Vignette" value={vignette} min={0} max={100} onChange={setVignette} />
                 </section>
 
                 <Divider />
@@ -1019,64 +1094,52 @@ export function Inspector({
                   Grid
                 </Text>
                 <InspectorRow label="Columns">
-                  <ValueInput value={columns} min={2} max={24} onChange={(next) => onColumns?.(next)} label="Columns" width="fill" />
+                  <NumberInput value={columns} min={2} max={24} step={1} onChange={(next) => onColumns?.(next)} label="Columns" width="fill" />
                 </InspectorRow>
                 <InspectorRow label="Rows">
-                  <ValueInput value={rows} min={2} max={24} onChange={(next) => onRows?.(next)} label="Rows" width="fill" />
+                  <NumberInput value={rows} min={2} max={24} step={1} onChange={(next) => onRows?.(next)} label="Rows" width="fill" />
                 </InspectorRow>
-                <InspectorRow label="Pan X">
-                  <Slider value={offsetX} min={-12} max={12} step={0.1} onChange={setOffsetX} label="Pan X" width="fill" />
-                </InspectorRow>
-                <InspectorRow label="Pan Y">
-                  <Slider value={offsetY} min={-12} max={12} step={0.1} onChange={setOffsetY} label="Pan Y" width="fill" />
-                </InspectorRow>
-                <InspectorRow
+                <SliderRow label="Pan X" value={offsetX} min={-12} max={12} step={0.1} onChange={setOffsetX} />
+                <SliderRow label="Pan Y" value={offsetY} min={-12} max={12} step={0.1} onChange={setOffsetY} />
+                <SliderRow
                   label="Padding"
+                  value={liveValue(padding, live.padding, 0, 40)}
+                  min={0}
+                  max={40}
+                  onChange={(v) => setPadding(baseFromLive(v, live.padding, 0, 40))}
                   modulated={knobAssigned('shape.padding', liveActive.padding, false)}
                   active={knobIsActive('shape.padding', liveActive.padding, false)}
                   onMenu={(pos) => openReactMenu('shape.padding', padding / 100, 0.3, 'shape', 'Padding', pos)}
                   onDiamond={() => openReactivityOf('shape.padding', 'shape')}
-                >
-                  <Slider value={liveValue(padding, live.padding, 0, 40)} min={0} max={40} onChange={(v) => setPadding(baseFromLive(v, live.padding, 0, 40))} label="Padding" width="fill" />
-                </InspectorRow>
-                <InspectorRow
+                />
+                <SliderRow
                   label="Goop force"
+                  value={knobValue('shape.goop', goop, 0, 0, 1, false)}
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  onChange={(v) => setGoop(baseFromLive(v, knobDelta('shape.goop', 0, false), 0, 1))}
                   modulated={knobAssigned('shape.goop', false, false)}
                   active={knobIsActive('shape.goop', false, false)}
                   onMenu={(pos) => openReactMenu('shape.goop', goop, 1, 'shape', 'Goop force', pos)}
                   onDiamond={() => openReactivityOf('shape.goop', 'shape')}
-                >
-                  <Slider
-                    value={knobValue('shape.goop', goop, 0, 0, 1, false)}
-                    min={0}
-                    max={1}
-                    step={0.01}
-                    onChange={(v) => setGoop(baseFromLive(v, knobDelta('shape.goop', 0, false), 0, 1))}
-                    label="Goop force"
-                    width="fill"
-                  />
-                </InspectorRow>
+                />
                 {([
                   ['Goop profile', 'shape.goopProfile', goopProfile, setGoopProfile],
                 ] as const).map(([label, path, value, setValue]) => (
-                  <InspectorRow
+                  <SliderRow
                     key={path}
                     label={label}
+                    value={knobValue(path, value, 0, 0, 1, false)}
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    onChange={(v) => setValue(baseFromLive(v, knobDelta(path, 0, false), 0, 1))}
                     modulated={knobAssigned(path, false, false)}
                     active={knobIsActive(path, false, false)}
                     onMenu={(pos) => openReactMenu(path, value, 1, 'shape', label, pos)}
                     onDiamond={() => openReactivityOf(path, 'shape')}
-                  >
-                    <Slider
-                      value={knobValue(path, value, 0, 0, 1, false)}
-                      min={0}
-                      max={1}
-                      step={0.01}
-                      onChange={(v) => setValue(baseFromLive(v, knobDelta(path, 0, false), 0, 1))}
-                      label={label}
-                      width="fill"
-                    />
-                  </InspectorRow>
+                  />
                 ))}
                 <Divider />
                 {/* T174: Grid look lives with the Grid it describes, not under Look. */}
@@ -1085,11 +1148,33 @@ export function Inspector({
                     Grid look
                   </Text>
                 </div>
-                <InspectorRow label="Opacity" modulated={liveActive.opacity}>
-                  <Slider value={liveValue(opacity, live.opacity * 100, 0, 100)} min={0} max={100} onChange={(v) => setOpacity(baseFromLive(v, live.opacity * 100, 0, 100))} label="Grid opacity" width="fill" unit="%" />
-                </InspectorRow>
-                <InspectorRow label="Corners" modulated={liveActive.cornerRadius}>
-                  <Slider value={liveValue(cornerRadius, live.cornerRadius, 0, 1)} min={0} max={1} step={0.01} onChange={(v) => setCornerRadius(baseFromLive(v, live.cornerRadius, 0, 1))} label="Corners" width="fill" />
+                <SliderRow label="Opacity" value={liveValue(opacity, live.opacity * 100, 0, 100)} min={0} max={100} unit="%" onChange={(v) => setOpacity(baseFromLive(v, live.opacity * 100, 0, 100))} active={liveActive.opacity} />
+                <InspectorRow label="Corners" active={liveActive.cornerRadius}>
+                  <RadiusControl
+                    value={cornerValues}
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    anchored={cornersLinked}
+                    onAnchoredChange={setCornersLinked}
+                    active={activeCorner}
+                    onActiveChange={setActiveCorner}
+                    showLabel={false}
+                    label="Corners"
+                    onChange={(values) => {
+                      if (cornersLinked) {
+                        patchValues({ cornerRadius: values[0], cornerFactors: [1, 1, 1, 1] })
+                        return
+                      }
+                      const top = Math.max(...values)
+                      patchValues({
+                        cornerRadius: top,
+                        cornerFactors: top > 0
+                          ? values.map((v) => v / top) as unknown as CornerValues
+                          : [1, 1, 1, 1],
+                      })
+                    }}
+                  />
                 </InspectorRow>
                 <Divider />
                 <Text variant="caption" tone="muted">
@@ -1249,34 +1334,29 @@ export function Inspector({
             aria-label={`Reactivity for ${reactMenu.label}`}
             style={{ left: reactMenu.x, top: reactMenu.y }}
           >
-            {reactMenu.rowId ? (
-              <>
-                <div className="react-menu__note" role="menuitem" aria-disabled="true">{REACTIVITY_TAKEN}</div>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="react-menu__item"
-                  onClick={() => {
-                    onRemoveReactivity?.(reactMenu.target, reactMenu.scope)
-                    setReactMenu(null)
-                  }}
-                >
-                  Remove reactivity
-                </button>
-              </>
-            ) : (
+            {reactMenu.cells.length ? (
+              <div className="react-menu__note" role="presentation">{formatCells(reactMenu.cells)}</div>
+            ) : null}
+            {reactMenu.actions.map((action) => (
               <button
+                key={action}
                 type="button"
                 role="menuitem"
                 className="react-menu__item"
                 onClick={() => {
-                  onAssignReactivity?.(reactMenu.target, reactMenu.base, reactMenu.max, reactMenu.scope, reactMenu.label)
+                  if (reactMenu.scope === 'cells') {
+                    onCellReactivity?.(action, reactMenu.target, reactMenu.base, reactMenu.max, reactMenu.label)
+                  } else if (action === 'assign') {
+                    onAssignReactivity?.(reactMenu.target, reactMenu.base, reactMenu.max, reactMenu.scope, reactMenu.label)
+                  } else {
+                    onRemoveReactivity?.(reactMenu.target, reactMenu.scope)
+                  }
                   setReactMenu(null)
                 }}
               >
-                Assign Reactivity
+                {REACTIVITY_ACTION_LABEL[action]}
               </button>
-            )}
+            ))}
           </div>
         ) : null}
       </div>

@@ -93,7 +93,7 @@ const setSize = (v) => run(`const s=[...document.querySelectorAll('input[type=ra
   const set=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set; set.call(s,'${v}'); s.dispatchEvent(new Event('input',{bubbles:true})); s.dispatchEvent(new Event('change',{bubbles:true})); return s.value`)
 await setSize(0.4)
 await sleep(500)
-await run(`const b=[...document.querySelectorAll('.toolbar--locked .toolbar__btn')].find((x)=>x.getAttribute('aria-label')==='Confirm cell edits'); if(!b) throw new Error('no confirm'); b.click(); return 1`)
+await run(`const b=[...document.querySelectorAll('.cell-bar button')].find((x)=>x.textContent.trim()==='Confirm edits'); if(!b) throw new Error('no confirm'); b.click(); return 1`)
 await sleep(700)
 const withOverride = await run(`const d=window.__shapeFieldDebug;return d?d.cells.map(c=>[c.x,c.y,c.size]):[]`)
 const cell00 = withOverride.find((c) => c[0] === 0 && c[1] === 0)

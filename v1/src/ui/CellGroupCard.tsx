@@ -1,8 +1,9 @@
 import { cn } from '../lib/cn'
-import { groupMeta, type CellGroup, type CellNames } from '../canvas/lib/cell-group'
+import { cellKey, formatCell, type CellGroup, type CellNames } from '../canvas/lib/cell-group'
 import { Icon } from './Icon'
 import { Text } from './atoms'
 
+/** T192: a group is its cells - chips with the layer name (or coordinate), the count, the menu. */
 export function CellGroupCard({
   group,
   active,
@@ -35,6 +36,9 @@ export function CellGroupCard({
         <Text variant="subtitle" className="cell-group-card__label truncate">
           {group.label}
         </Text>
+        <span className="cell-group-card__count" aria-label={`${group.cells.length} cells`}>
+          {group.cells.length}
+        </span>
         <button
           type="button"
           className="cell-group-card__more"
@@ -48,9 +52,19 @@ export function CellGroupCard({
           <Icon name="more-horizontal" size={16} />
         </button>
       </div>
-      <Text variant="caption" tone="muted" className="cell-group-card__meta truncate">
-        {groupMeta(group, cellNames)}
-      </Text>
+      {group.cells.length ? (
+        <div className="cell-group-card__chips">
+          {group.cells.map((cell) => (
+            <span key={cellKey(cell)} className="cell-chip" title={`Cell ${formatCell(cell)}`}>
+              {cellNames?.[cellKey(cell)] ?? formatCell(cell)}
+            </span>
+          ))}
+        </div>
+      ) : (
+        <Text variant="caption" tone="muted" className="cell-group-card__meta">
+          No cells
+        </Text>
+      )}
     </div>
   )
 }

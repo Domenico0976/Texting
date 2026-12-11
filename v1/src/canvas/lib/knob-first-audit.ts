@@ -3,6 +3,7 @@
 // did it return to base on pause, and did it leak into another layer.
 import { DEFAULT_ROW_ANALYSIS, type AnalysisFrame } from './analysis.ts'
 import type { CellCoord } from './audio.ts'
+import { canonicalCellProperty } from './cell-field.ts'
 import { PROPERTY_PATHS, type PropertyPath } from './modulation.ts'
 import { CONTROLLED_PATHS } from './modulation-catalog.ts'
 import {
@@ -90,6 +91,10 @@ const valueOf = (out: RuntimeFrame, path: PropertyPath): number => {
     if (!cell) return 0
     if (path === 'cell.offset' || path === 'cell.offsetX') return cell.offsetX ?? 0
     if (path === 'cell.offsetY') return cell.offsetY ?? 0
+    // T208: a range modulation writes the value itself, not a delta
+    const name = canonicalCellProperty(path)
+    const fixed = name ? cell.absolute?.[name] : undefined
+    if (fixed !== undefined) return fixed
     return (cell[CELL_CHANNEL[path] ?? 'scaleDelta'] as number) ?? 0
   }
   return out.properties[path] ?? 0

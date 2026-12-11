@@ -14,7 +14,8 @@ export const makeFieldNode = (U: Uniforms, gridMax = 64) => Fn(([c]: any[]) => {
   // T159: the fallback junction (outside the grid) carries the internal constants directly:
   // force 1, decay 0.35; the live goop force (reach) and profile come from the two knobs.
   const fallbackJunction = vec4(1.0, 0.35, U.goopProfile, U.goop)
-  const fallbackSurface = vec4(1, U.innerRadius, 0, U.outsideFill)
+  // T200: .b is the TR corner factor, 1 = the shared roundness (the motion fallback carries BR/BL)
+  const fallbackSurface = vec4(1, U.innerRadius, 1, U.outsideFill)
 
   const insideOf = (cell: any) => {
     const wrapped: any = mix(cell, mod(cell, g), wrap)
@@ -30,7 +31,7 @@ export const makeFieldNode = (U: Uniforms, gridMax = 64) => Fn(([c]: any[]) => {
       junction: mix(fallbackJunction, U.junctionField.sample(st), inside),
       surface: mix(fallbackSurface, U.surfaceField.sample(st), inside),
       // AS-09: the packing already resolved the per-cell sample shift (zero for unselected cells).
-      motion: mix(vec4(0), U.motionField.sample(st), inside),
+      motion: mix(vec4(0, 0, 1, 1), U.motionField.sample(st), inside),
       inside,
     }
   }
@@ -49,7 +50,7 @@ export const makeFieldNode = (U: Uniforms, gridMax = 64) => Fn(([c]: any[]) => {
 
   const rbox = (p: any, radius: any) => length(max(p, 0)).add(min(max(p.x, p.y), 0)).sub(radius)
   const primitiveAt = (index: number, local: any) => {
-    const p = primitive9[index], s = surface9[index]
+    const p = primitive9[index], s = surface9[index], m = motion9[index]
     // AS-09: an offset override keeps this cell at its own base position; the packed shift cancels
     // the element translation without moving the grid or the neighbouring cells.
     const moved = local.add(vec2(motion9[index].x, motion9[index].y))
@@ -64,8 +65,15 @@ export const makeFieldNode = (U: Uniforms, gridMax = 64) => Fn(([c]: any[]) => {
     const fit = min(float(1), min(float(0.5).div(max(extentX, 0.0001)), float(0.5).div(max(extentY, 0.0001))))
     const hxf = hx.mul(fit), hyf = hy.mul(fit)
     // T95: cornerRadius (p.g) is the only owner of the cell radius; goop never flattens it.
-    const radius = min(hxf, hyf).mul(p.g)
+    // T200: one radius per quadrant - TL in p.g, TR in s.b, BR and BL in m.b/m.a.
     const rotated = vec2(moved.x.mul(cs).add(moved.y.mul(sn)), moved.x.mul(sn).negate().add(moved.y.mul(cs)))
+    const unit = min(hxf, hyf)
+    const qx = step(0, rotated.x), qy = step(0, rotated.y)
+    const radius = mix(
+      mix(unit.mul(m.a), unit.mul(m.b), qx),
+      mix(unit.mul(p.g), unit.mul(s.b), qx),
+      qy,
+    )
     const box = rbox(abs(rotated).sub(vec2(hxf, hyf)).add(radius), radius)
     const growingDisc = length(moved).sub(s.a)
     // T99: expose the cell inradius so every goop reach can be capped by the silhouette.

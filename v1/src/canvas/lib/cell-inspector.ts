@@ -2,23 +2,6 @@
 import { CELL_PROPERTIES, CELL_PROPERTY_NAMES, resolveCellValues, type CellOverride, type CellPropertyName, type GlobalCellDefaults } from './cell-field.ts'
 import { pruneOverrides, setCellOverride, type CellOverrideStore } from './cell-overrides.ts'
 
-const TARGET_ALIASES: Record<string, CellPropertyName> = {
-  'cell.size': 'size',
-  'cell.scale': 'size',
-  'cell.cornerRadius': 'roundness',
-  'cell.rotation': 'rotation',
-  'cell.opacity': 'opacity',
-  'cell.padding': 'padding',
-  'cell.innerRadius': 'innerRadius',
-  'cell.orthoAttraction': 'goopForce',
-  'cell.diagAttraction': 'goopForce',
-}
-
-export const canonicalCellProperty = (target: string): CellPropertyName | null => {
-  if (target.startsWith('cell.') && target.slice(5) in CELL_PROPERTIES) return target.slice(5) as CellPropertyName
-  return TARGET_ALIASES[target] ?? null
-}
-
 export type CellInspectorRow = {
   property: CellPropertyName
   label: string

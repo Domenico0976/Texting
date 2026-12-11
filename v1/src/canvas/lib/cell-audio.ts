@@ -12,9 +12,13 @@ export const canonicalCellAudio = (cell: CellModulation): CellAudioDelta => ({
   offsetY: cell.offsetY,
   offsetMaskX: cell.offsetMaskX,
   offsetMaskY: cell.offsetMaskY,
+  offsetWrapX: cell.offsetWrapX,
+  offsetWrapY: cell.offsetWrapY,
   padding: cell.paddingDelta,
   innerRadius: -cell.innerRadiusDelta,
   goopForce: cell.goopForceDelta,
+  // T208: range absolutes already live in canonical units
+  ...(cell.absolute ? { absolute: cell.absolute } : {}),
 })
 
 /** Key audio by stable identity before movement commits the destination grid. */

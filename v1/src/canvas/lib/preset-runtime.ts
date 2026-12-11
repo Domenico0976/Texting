@@ -13,10 +13,11 @@ import {
 } from './analysis.ts'
 import { PRESET_COPY } from './preset-copy.ts'
 import { CELL_TARGET_CONTRACTS, type CellTargetPath } from './modulation-catalog.ts'
+import { canonicalCellProperty, CELL_PROPERTIES, type CellValues } from './cell-field.ts'
 import { cellsToEdge, stepOffset } from './cell-travel.ts'
 import type { ElementFrame } from './element-transform.ts'
 import {
-  PROPERTY_PATHS, deltaFor, deltaForEffect, moveSign, targetKey,
+  PROPERTY_PATHS, PROPERTY_SPAN, deltaFor, deltaForEffect, moveSign, targetKey,
   type DancingDelta, type DancingScope, type Modulation, type PropertyPath,
 } from './modulation.ts'
 
@@ -47,12 +48,17 @@ export type CellModulation = {
   offsetY: number
   offsetMaskX: number
   offsetMaskY: number
+  /** S3/spec 144: the axis rolls in the extended domain (loop) instead of exiting */
+  offsetWrapX: number
+  offsetWrapY: number
   radiusDelta: number
   innerRadiusDelta: number
   paddingDelta: number
   roundnessDelta: number
   aspectDelta: number
   goopForceDelta: number
+  /** T208: absolute values from a range modulation, per canonical property name */
+  absolute?: Partial<CellValues>
   active: boolean
 }
 
@@ -69,6 +75,8 @@ export type RuntimeModulationReading = {
   applied: boolean
   reason?: 'disabled' | 'conflict' | 'no-cells' | 'no-ink' | 'no-geometry'
   steps?: number
+  /** T208: the pinned value when the row has a range (the Inspector reads it as the live value) */
+  absolute?: number
 }
 
 export type RuntimeMove = {
@@ -84,8 +92,12 @@ export type RuntimeMove = {
 
 export type RuntimeFrame = {
   properties: Record<PropertyPath, number>
+  /** T208: absolute shape values from a range modulation - they replace the base + delta. */
+  absolute: Record<string, number>
   /** Element-layer deltas, composed over the element base by the renderer. */
   element: ElementFrame
+  /** T208: absolute element values from a range modulation (same keys as the element deltas). */
+  elementAbsolute: Record<string, number>
   cells: Record<string, CellModulation>
   dancing: DancingDelta
   dancingEnabled: boolean
@@ -147,22 +159,66 @@ const isElementTarget = (target: PropertyPath): target is 'element.offsetX' | 'e
  *  the canonical alias and the scope prevent a false duplicate between a global and a group row. */
 const conflictKey = (target: Modulation['target'], scope: 'shape' | 'cells'): string => {
   const key = targetKey(target)
-  const canonical = key === 'cell.offset' ? 'cell.offsetX' : key
-  return canonical.startsWith('cell.') ? `${canonical}:${scope}` : canonical
+  if (!key.startsWith('cell.')) return key
+  const alias = key === 'cell.offset' ? 'cell.offsetX' : key
+  const property = canonicalCellProperty(alias)
+  const canonical = property ? CELL_PROPERTIES[property].target : alias
+  return `${canonical}:${scope}`
+}
+
+const windowOf = (mod: RuntimeModulation): [number, number] | null => {
+  const range = mod.reactivity?.range
+  if (!range || !Number.isFinite(range[0]) || !Number.isFinite(range[1]) || range[0] === range[1]) return null
+  // the window never leaves the values the target actually has
+  const span = typeof mod.target === 'string' ? PROPERTY_SPAN[mod.target as PropertyPath] : undefined
+  const from = span ? Math.max(span[0], Math.min(span[1], range[0])) : range[0]
+  const to = span ? Math.max(span[0], Math.min(span[1], range[1])) : range[1]
+  return [from, to]
+}
+
+/**
+ * T202/T208: the range is the modulation window of the parameter; its width is the travel the
+ * signal covers. `depth` stays the derived signed width (dock cell, old data), so a row without a
+ * range keeps behaving exactly as before.
+ */
+const travelOf = (mod: RuntimeModulation): number => {
+  const win = windowOf(mod)
+  return win ? win[1] - win[0] : mod.depth
 }
 
 const duplicateScopedTargets = (mods: readonly RuntimeModulation[]): string[] => {
-  const count = new Map<string, number>()
+  const byKey = new Map<string, RuntimeModulation[]>()
   for (const mod of mods) {
     if (!mod.enabled) continue
     const key = conflictKey(mod.target, mod.scope)
-    count.set(key, (count.get(key) ?? 0) + 1)
+    const list = byKey.get(key)
+    if (list) list.push(mod)
+    else byKey.set(key, [mod])
   }
-  return [...count.entries()].filter(([, n]) => n > 1).map(([key]) => key).sort()
+  const out: string[] = []
+  for (const [key, list] of byKey) {
+    if (list.length < 2) continue
+    // T191: a shape row owns the whole path. Two cells rows clash only where they share a
+    // cell: disjoint groups on the same parameter are legitimate.
+    if (list[0].scope === 'shape') { out.push(key); continue }
+    const owner = new Map<string, string>()
+    let clash = false
+    for (const mod of list) {
+      for (const c of mod.cells) {
+        const k = cellKey(c)
+        const prev = owner.get(k)
+        if (prev !== undefined && prev !== mod.id) { clash = true; break }
+        owner.set(k, mod.id)
+      }
+      if (clash) break
+    }
+    if (clash) out.push(key)
+  }
+  return out.sort()
 }
 
 const emptyCell = (): CellModulation => ({
-  scaleDelta: 0, rotationDelta: 0, alphaDelta: 0, offsetX: 0, offsetY: 0, offsetMaskX: 0, offsetMaskY: 0,
+  scaleDelta: 0, rotationDelta: 0, alphaDelta: 0, offsetX: 0, offsetY: 0, offsetMaskX: 0, offsetMaskY: 0, offsetWrapX: 0, offsetWrapY: 0,
   radiusDelta: 0, innerRadiusDelta: 0, paddingDelta: 0,
   roundnessDelta: 0, aspectDelta: 0, goopForceDelta: 0, active: false,
 })
@@ -181,9 +237,12 @@ export const compilePresetRows = (rows: readonly PresetRowLike[]): RuntimeModula
       const pulse = PULSE_PRESETS[analysis.pulsePreset] ?? PULSE_PRESETS.default
       const signal: CellAudioConfig = {
         ...base,
+        // T203: the Response block trims the source's own config (sparse: missing keys inherit)
+        ...(row.signal ?? {}),
         devPreset: preset?.id,
         reactTo: preset?.reactTo ?? (m.source as ReactionKey),
-        enabled: row.enabled && m.enabled !== false,
+        // T213: a row without a source drives nothing - the dock's source cell warns
+        enabled: row.enabled && m.enabled !== false && row.presetId.length > 0,
         sensitivity: row.sensitivity,
         band: [...row.band],
         curve: row.reactivity.curve,
@@ -232,6 +291,8 @@ export type PresetRowLike = {
   }
   /** AS-10: source-owned settings; absent means the defaults. */
   analysis?: RowAnalysis
+  /** T203: Response trims over the source config (threshold, attack, release). */
+  signal?: { threshold?: number; attack?: number; release?: number; autoGain?: boolean }
   modulations: Modulation[]
   effectScope?: DancingScope
 }
@@ -280,7 +341,7 @@ const drive = (sample: ReturnType<typeof readSample>, mod: RuntimeModulation, st
     st.glide.value = glide(st.glide.value, 0, Math.min(input.dt, 1 / 30), RETURN_TAU)
     return { signal: 0, tau: RETURN_TAU }
   }
-  const cfg = { ...mod.signal, autoGain: input.autoGain }
+  const cfg = { ...mod.signal, autoGain: mod.signal.autoGain ?? input.autoGain }
   let source = sample.raw
   if (mod.signal.devPreset === 'Snap & Hold') source = st.snapValue
   else if (cfg.channels) {
@@ -371,7 +432,7 @@ const applyCellTarget = (cell: CellModulation, target: PropertyPath, delta: numb
 }
 
 /** A group Cells row replaces the global Cells row on its selected cells; other targets compose. */
-type CellTargetValue = { global?: number; group?: number }
+type CellTargetValue = { global?: number; group?: number; absolute?: number }
 const recordCellTarget = (
   targets: Map<string, Map<PropertyPath, CellTargetValue>>,
   coord: CellCoord,
@@ -388,6 +449,19 @@ const recordCellTarget = (
   targets.set(key, byTarget)
 }
 
+/** T208: the range defines the value itself; it replaces any base + delta on that cell. */
+const recordCellAbsolute = (
+  targets: Map<string, Map<PropertyPath, CellTargetValue>>,
+  coord: CellCoord,
+  target: PropertyPath,
+  value: number,
+) => {
+  const key = `${coord.x}:${coord.y}`
+  const byTarget = targets.get(key) ?? new Map<PropertyPath, CellTargetValue>()
+  byTarget.set(target, { ...(byTarget.get(target) ?? {}), absolute: value })
+  targets.set(key, byTarget)
+}
+
 const composeCellTargets = (
   cells: Record<string, CellModulation>,
   targets: Map<string, Map<PropertyPath, CellTargetValue>>,
@@ -395,6 +469,14 @@ const composeCellTargets = (
   for (const [key, byTarget] of targets) {
     const cell = cells[key] ?? emptyCell()
     for (const [target, value] of byTarget) {
+      if (value.absolute !== undefined) {
+        const name = canonicalCellProperty(target)
+        if (name) {
+          cell.absolute = { ...(cell.absolute ?? {}), [name]: value.absolute }
+          cell.active = true
+        }
+        continue
+      }
       const delta = value.group !== undefined ? value.group : (value.global ?? 0)
       applyCellTarget(cell, target, delta)
       if (Math.abs(delta) > 1e-7) cell.active = true
@@ -521,6 +603,8 @@ export const createPresetRuntime = () => {
       const mods = compilePresetRows(input.rows)
       const conflicts = duplicateScopedTargets(mods)
       const properties = emptyProperties()
+      const absolute: Record<string, number> = {}
+      const elementAbsolute: Record<string, number> = {}
       const element = emptyElement()
       const cells: Record<string, CellModulation> = {}
       const cellTargets = new Map<string, Map<PropertyPath, CellTargetValue>>()
@@ -545,10 +629,24 @@ export const createPresetRuntime = () => {
       }
       const cellFrame = new Map<string, CellOffset>()
       const frame = input.reader.analysis()
+      // T191: one owner per (parameter, cell) in this frame. A cell cannot carry two bindings
+      // for the same parameter; the first row in row order wins and the others skip that cell
+      // only, so the rest of their group keeps working.
+      const cellOwners = new Map<string, string>()
+      const claimCell = (target: Modulation['target'], coord: CellCoord, rowId: string): boolean => {
+        const key = `${conflictKey(target, 'cells')}|${cellKey(coord)}`
+        const owner = cellOwners.get(key)
+        if (owner !== undefined && owner !== rowId) return false
+        cellOwners.set(key, rowId)
+        return true
+      }
 
       for (const mod of mods) {
         const st = getState(mod.id)
-        const blocked = conflicts.includes(conflictKey(mod.target, mod.scope))
+        // T208: the pinned value of this row (range in the target's own unit), for the Inspector
+        let absoluteValue: number | undefined
+        // shape rows still block a duplicated path whole; cells rows resolve per cell below
+        const blocked = mod.scope === 'shape' && conflicts.includes(conflictKey(mod.target, mod.scope))
         if (mod.signal.devPreset === 'Snap & Hold') {
           if (active && mod.enabled && input.playing) {
             const snap = stepSnap(st.snap, {
@@ -678,7 +776,7 @@ export const createPresetRuntime = () => {
                 }
               }
             } else {
-              const goal = mod.depth * driven.signal
+              const goal = travelOf(mod) * driven.signal
               st.glide.value = glide(st.glide.value, goal, Math.min(input.dt, 1 / 30), driven.tau)
               delta = st.glide.value
               applied = mod.enabled && !blocked && mod.scope === 'shape'
@@ -686,6 +784,12 @@ export const createPresetRuntime = () => {
                 if (mod.target === 'element.rotation') element.rotation = (element.rotation ?? 0) + delta
                 else if (mod.target === 'element.scale') element.scale = (element.scale ?? 0) + delta
                 else if (mod.target === 'element.opacity') element.opacity = (element.opacity ?? 0) + delta
+                // T208: the range is the value itself, so the renderer can pin it absolutely
+                const win = windowOf(mod)
+                if (win) {
+                  elementAbsolute[mod.target] = win[0] + st.glide.value
+                  absoluteValue = elementAbsolute[mod.target]
+                }
               }
             }
           } else if (mod.target === 'cell.offsetX' || mod.target === 'cell.offsetY' || mod.target === 'cell.offset') {
@@ -729,14 +833,19 @@ export const createPresetRuntime = () => {
               st.applied = next
               // Keep the mask even when next is 0: an amount-0 row still owns the axis and keeps
               // the cell at its base while the element moves. No fill/target write happens here.
+              let claimed = 0
               for (const coord of group) {
+                if (!claimCell(target, coord, mod.rowId)) continue
+                claimed++
                 const key = cellKey(coord)
                 const cell = cells[key] ?? emptyCell()
-                if (axis === 'x') { cell.offsetX = next; cell.offsetMaskX = 1 }
-                else { cell.offsetY = next; cell.offsetMaskY = 1 }
+                // S3/spec 144: loop rolls in the extended domain; stop/pingpong keep exiting.
+                if (axis === 'x') { cell.offsetX = next; cell.offsetMaskX = 1; cell.offsetWrapX = edge === 'loop' ? 1 : 0 }
+                else { cell.offsetY = next; cell.offsetMaskY = 1; cell.offsetWrapY = edge === 'loop' ? 1 : 0 }
                 cell.active = true
                 cells[key] = cell
               }
+              if (!claimed) applied = false
             } else if (mod.enabled && !blocked) {
               // Pause/remove returns the cell to base; disable only gates output and keeps its step.
               st.steps = 0
@@ -748,7 +857,7 @@ export const createPresetRuntime = () => {
               st.applied = 0
             }
           } else {
-            const goal = mod.depth * driven.signal
+            const goal = travelOf(mod) * driven.signal
             st.glide.value = glide(st.glide.value, goal, Math.min(input.dt, 1 / 30), driven.tau)
             delta = st.glide.value
             let inkCells = mod.scope === 'cells' ? mod.cells.filter((c) => filledSet.has(cellKey(c))) : []
@@ -761,13 +870,30 @@ export const createPresetRuntime = () => {
             // Cell targets are consumed by the packed cell resolver, not by the shape properties.
             // A shape-scope Cells row is global across every filled cell; a cells row stays local.
             if (cellTarget && mod.scope === 'shape') inkCells = copyCells(input.grid.filledCells)
-            const appliesToInk = mod.scope === 'shape' || inkCells.length > 0
+            // T191: claim each cell once; a cell already owned by another row on this parameter is
+            // skipped, the rest of the group still applies.
+            const claimed = mod.enabled && !blocked ? inkCells.filter((coord) => claimCell(mod.target, coord, mod.rowId)) : []
+            const appliesToInk = (mod.scope === 'shape' && !cellTarget) || claimed.length > 0
             applied = mod.enabled && !blocked && appliesToInk
-            if (!applied && mod.enabled && !blocked && mod.scope === 'cells' && !reason) reason = mod.cells.length ? 'no-ink' : 'no-cells'
-            if (applied && !cellTarget && mod.scope === 'shape') properties[mod.target] += delta
+            if (!applied && mod.enabled && !blocked && !reason) {
+              if (mod.scope === 'cells') reason = inkCells.length ? 'conflict' : (mod.cells.length ? 'no-ink' : 'no-cells')
+              else if (cellTarget && inkCells.length) reason = 'conflict'
+            }
+            const win = windowOf(mod)
+            if (applied && !cellTarget && mod.scope === 'shape') {
+              properties[mod.target] += delta
+              if (win) {
+                absolute[mod.target] = win[0] + st.glide.value
+                absoluteValue = absolute[mod.target]
+              }
+            }
             if (applied && (cellTarget || mod.scope === 'cells')) {
               const packedDelta = userFacingCellDelta(mod.target, delta)
-              for (const coord of inkCells) recordCellTarget(cellTargets, coord, mod.target, packedDelta, mod.scope)
+              if (win) absoluteValue = win[0] + st.glide.value
+              for (const coord of claimed) {
+                if (win && cellTarget) recordCellAbsolute(cellTargets, coord, mod.target as PropertyPath, win[0] + st.glide.value)
+                else recordCellTarget(cellTargets, coord, mod.target, packedDelta, mod.scope)
+              }
             }
           }
         } else if (mod.target.effect === 'dancing') {
@@ -784,6 +910,7 @@ export const createPresetRuntime = () => {
         modulations.push({
           id: mod.id, rowId: mod.rowId, target: targetKey(mod.target), source: mod.source, scope: mod.scope,
           cellCount: mod.scope === 'cells' ? mod.cells.length : 0, cells: mod.scope === 'cells' ? copyCells(mod.cells) : [], amount: driven.signal, delta, applied, reason,
+          ...(absoluteValue !== undefined ? { absolute: absoluteValue } : {}),
           steps: typeof mod.target === 'string' && (mod.target === 'cell.offsetX' || mod.target === 'cell.offsetY' || mod.target === 'cell.offset' || mod.target === 'element.offsetX' || mod.target === 'element.offsetY') ? st.steps : undefined,
         })
       }
@@ -803,7 +930,7 @@ export const createPresetRuntime = () => {
           return movedCells([origin], off.dx, off.dy, input.grid.cols, input.grid.rows, off.wrapX, off.wrapY)[0]
         })
       }
-      return { properties, element, cells, dancing, dancingEnabled, dancingScope, dancingDrive, modulations, moves, selections, conflicts }
+      return { properties, absolute, element, elementAbsolute, cells, dancing, dancingEnabled, dancingScope, dancingDrive, modulations, moves, selections, conflicts }
     },
   }
 }

@@ -90,7 +90,7 @@ mixBefore === 'Mix' && mixAfter === null
 
 // 5. deselecting commits the draft: re-entering on the first cell reads the committed value
 await pressOutside()
-const exited = await run(`return !document.querySelector('.toolbar--locked')`)
+const exited = await run(`return !document.querySelector('.cell-bar')`)
 await press(0, 0, { ctrl: true })
 await sleep(400)
 const kept = await sizeValue()
@@ -111,7 +111,7 @@ await press(1, 0, { ctrl: true })
 await sleep(400)
 m = await marks()
 const diag = await run(`return {
-  locked: !!document.querySelector('.toolbar--locked'),
+  bar: !!document.querySelector('.cell-bar'),
   label: document.querySelector('.panel')?.innerText.match(/Selection\\n([^\\n]+)/)?.[1] ?? null,
   offset: document.querySelector('input[aria-label="Element offset X value"]')?.value ?? null,
 }`)

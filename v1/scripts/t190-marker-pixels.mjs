@@ -38,8 +38,6 @@ await clickAt(1, 1)
 await clickAt(2, 2)
 // selection: two filled cells, one empty cell in row 0 and one empty cell in row 3
 const expected = ['0:0', '1:1', '2:0', '0:3']
-// the default audio preset is bound to (2,2): its group ring is orange too and is not ours
-const extras = ['2:2']
 await clickAt(0, 0, { ctrl: true })
 await clickAt(1, 1, { ctrl: true })
 await clickAt(2, 0, { ctrl: true })
@@ -82,7 +80,7 @@ const distToRect = (x, y, r) => {
   if (dx > 0 || dy > 0) return Math.hypot(dx, dy)
   return Math.min(x - r.x0, r.x1 - x, y - r.y0, r.y1 - y)
 }
-const allowed = [...expected, ...extras].map(rectOf)
+const allowed = expected.map(rectOf)
 const perCell = new Map(expected.map((key) => [key, 0]))
 let far = 0
 for (const [x, y] of hits) {

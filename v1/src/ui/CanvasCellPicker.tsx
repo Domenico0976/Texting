@@ -1,15 +1,13 @@
 // CanvasCellPicker.tsx — cell scope selection that happens ON the canvas
 // (T145 follow-up): opening a cell group hides the ReactTo panel and turns
 // the real canvas into the pick surface, framed by an orange border. This
-// component only draws the frame + the transparent hit grid + the confirm
-// bar; the canvas itself stays live underneath, so the user picks the cells
-// they actually see. Esc cancels, Enter confirms, closing restores the view.
+// component only draws the frame + the transparent hit grid; the canvas
+// itself stays live underneath, so the user picks the cells they actually
+// see. T194: the bar is the lateral CellInfoBar (count, chips, confirm), so
+// this file owns no chrome. Esc cancels, Enter confirms, closing restores the view.
 import { useEffect, useRef, useState } from 'react'
 import { cn } from '../lib/cn'
 import type { CellCoord } from '../canvas/lib/cell-group'
-import { Button, IconButton } from './Button'
-import { Text } from './atoms'
-import { Icon } from './Icon'
 
 const KEY = (x: number, y: number) => `${x}:${y}`
 
@@ -27,6 +25,7 @@ export function CanvasCellPicker({
   layout,
   onConfirm,
   onCancel,
+  onSelectionChange,
 }: {
   columns: number
   rows: number
@@ -36,6 +35,8 @@ export function CanvasCellPicker({
   layout?: { left: number; top: number; width: number; height: number; cell: number } | null
   onConfirm: (cells: CellCoord[]) => void
   onCancel: () => void
+  /** T194: the selection is reported to the lateral bar (count + chips) */
+  onSelectionChange?: (cells: CellCoord[]) => void
 }) {
   const [selected, setSelected] = useState<Set<string>>(() => new Set(initial.map((cell) => KEY(cell.x, cell.y))))
   const [hover, setHover] = useState<string | null>(null)
@@ -46,6 +47,10 @@ export function CanvasCellPicker({
     setHover(null)
     ref.current?.focus()
   }, [initial])
+
+  useEffect(() => {
+    onSelectionChange?.(toCoords(selected))
+  }, [selected, onSelectionChange])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -81,9 +86,6 @@ export function CanvasCellPicker({
       aria-label={title}
       tabIndex={-1}
     >
-      <div className="canvas-pick__hint" aria-hidden="true">
-        Click cells · Enter confirm · Esc cancel
-      </div>
       <div
         className="canvas-pick__grid"
         role="grid"
@@ -128,21 +130,6 @@ export function CanvasCellPicker({
             )
           })
         })}
-      </div>
-      <div className="canvas-pick__bar">
-        <Icon name="layout-grid" size={16} />
-        <Text variant="subtitle">{title}</Text>
-        <span className="canvas-pick__count" aria-live="polite">
-          {selected.size} {selected.size === 1 ? 'cell' : 'cells'}
-        </span>
-        <span className="canvas-pick__spacer" />
-        <Button appearance="ghost" size="sm" onClick={onCancel}>
-          Cancel
-        </Button>
-        <Button size="sm" disabled={selected.size === 0} onClick={() => onConfirm(toCoords(selected))}>
-          Confirm cells
-        </Button>
-        <IconButton icon="x" label="Cancel cell picking" onClick={onCancel} />
       </div>
     </div>
   )

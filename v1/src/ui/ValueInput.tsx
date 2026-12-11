@@ -20,6 +20,7 @@ export function ValueInput({
   unit,
   className,
   width,
+  disabled,
 }: {
   value: number
   onChange: (value: number) => void
@@ -31,6 +32,7 @@ export function ValueInput({
   className?: string
   /** Fixed px, or 'fill' to take all the space the row offers (DS rule). */
   width?: number | 'fill'
+  disabled?: boolean
 }) {
   const [text, setText] = useState(format(value, step))
   const focused = useRef(false)
@@ -57,6 +59,7 @@ export function ValueInput({
       inputMode="decimal"
       aria-label={label}
       value={text}
+      disabled={disabled}
       onFocus={(event) => {
         focused.current = true
         event.currentTarget.select()

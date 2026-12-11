@@ -199,9 +199,16 @@ export function PanelsGallery() {
               scene="Scene 1"
               initialTarget="cell.offsetX"
               initialScope="cells"
-              initialCells={groupA.cells}
-              cellCount={groupA.cells.length}
-              onApply={(leaf, elementLabel, branchLabel) => setApplied(`${elementLabel} / ${branchLabel} / ${leaf.label}`)}
+              activeRowId={groups[0]?.id ?? ''}
+              groups={groups}
+              onApply={(leaf, rowId) => setApplied(`${rowId} / ${leaf.label}`)}
+              onGroupCreate={(cells, leaf) => {
+                const group = createGroup(groups.length, cells, 'transform', leaf.id)
+                setGroups((prev) => [...prev, group])
+                return group.id
+              }}
+              onGroupCells={(id, cells) => setGroups((prev) => prev.map((group) => (group.id === id ? editGroupCells(group, cells) : group)))}
+              onGroupDelete={(id) => setGroups((prev) => prev.filter((group) => group.id !== id))}
               onClose={() => setPickerOpen(false)}
             />
           ) : (
@@ -248,6 +255,9 @@ export function PanelsGallery() {
             onPresetChange={(presetId) => patchRow({ presetId })}
             onPatchReactivity={patchReactivity}
             onPatchAnalysis={(patch) => patchRow({ analysis: { ...row.analysis, ...patch } })}
+                onPatchSignal={(patch) => patchRow({ signal: { ...row.signal, ...patch } })}
+                onPatchRange={(range) => patchRow({ modulations: row.modulations.map((m) => ({ ...m, reactivity: { ...m.reactivity, range } })) })}
+                onSensitivity={(value) => patchRow({ sensitivity: value })}
             onDepth={(depth) => patchRow({ depth })}
             onManualBpm={() => undefined}
             onToggleEnabled={(enabled) => patchRow({ enabled })}
@@ -272,6 +282,9 @@ export function PanelsGallery() {
             onPresetChange={(presetId) => patchRow({ presetId })}
             onPatchReactivity={patchReactivity}
             onPatchAnalysis={(patch) => patchRow({ analysis: { ...row.analysis, ...patch } })}
+                onPatchSignal={(patch) => patchRow({ signal: { ...row.signal, ...patch } })}
+                onPatchRange={(range) => patchRow({ modulations: row.modulations.map((m) => ({ ...m, reactivity: { ...m.reactivity, range } })) })}
+                onSensitivity={(value) => patchRow({ sensitivity: value })}
             onDepth={(depth) => patchRow({ depth })}
             onManualBpm={() => undefined}
             onToggleEnabled={(enabled) => patchRow({ enabled })}
@@ -347,6 +360,9 @@ export function PanelsGallery() {
             onPresetChange={(presetId) => patchRow({ presetId })}
             onPatchReactivity={patchReactivity}
             onPatchAnalysis={(patch) => patchRow({ analysis: { ...row.analysis, ...patch } })}
+                onPatchSignal={(patch) => patchRow({ signal: { ...row.signal, ...patch } })}
+                onPatchRange={(range) => patchRow({ modulations: row.modulations.map((m) => ({ ...m, reactivity: { ...m.reactivity, range } })) })}
+                onSensitivity={(value) => patchRow({ sensitivity: value })}
             onDepth={(depth) => patchRow({ depth })}
             onManualBpm={() => undefined}
             onToggleEnabled={(enabled) => patchRow({ enabled })}

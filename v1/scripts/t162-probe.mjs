@@ -114,12 +114,12 @@ await sleep(500)
 const panel = await run(`return {
   element: !!document.querySelector('section[aria-label="Element"]'),
   cellsBase: !!document.querySelector('section[aria-label="Cells base"]'),
-  locked: !!document.querySelector('.toolbar--locked'),
-  labels: [...document.querySelectorAll('.toolbar--locked .toolbar__btn')].map((b) => b.getAttribute('aria-label')),
+  bar: !!document.querySelector('.cell-bar'),
+  barActions: [...document.querySelectorAll('.cell-bar button')].map((b) => b.textContent.trim()).filter(Boolean),
   targetRow: [...document.querySelectorAll('*')].some((n) => n.children.length === 0 && n.textContent === 'Target'),
 }`)
-!panel.element && panel.cellsBase && panel.locked && panel.labels.length === 4 && !panel.targetRow
-  ? ok('cell mode: Element hidden, Cells base shown, 4-step toolbar, no Target row', panel.labels.join(' · '))
+!panel.element && panel.cellsBase && panel.bar && panel.barActions.includes('Confirm edits') && panel.barActions.includes('Cancel') && !panel.targetRow
+  ? ok('cell mode: Element hidden, Cells base shown, lateral bar, no Target row', panel.barActions.join(' · '))
   : fail('cell mode panel', JSON.stringify(panel))
 // a third ctrl+click toggles one off
 await press(2, 0, { ctrl: true })
@@ -156,7 +156,7 @@ if (slider !== null) {
     ? ok('override mark next to the label', `title "${mark.title}", ${mark.color}`)
     : fail('override mark', JSON.stringify(mark))
   // Cancel: the draft is dropped and the shape returns to its base
-  await run(`const b=[...document.querySelectorAll('.toolbar--locked .toolbar__btn')].find((x)=>x.getAttribute('aria-label')==='Cancel cell selection');if(!b)throw new Error('no Cancel');b.click();return 1`)
+  await run(`const b=[...document.querySelectorAll('.cell-bar button')].find((x)=>x.textContent.trim()==='Cancel');if(!b)throw new Error('no Cancel');b.click();return 1`)
   await sleep(700)
   const after = await cellSize()
   const back = after.find((c) => c[0] === 0 && c[1] === 0)
@@ -176,7 +176,7 @@ if (slider !== null) {
   Math.abs((kept?.[2] ?? 0) - 0.4) < 0.02
     ? ok('Enter confirms: the size stays', `size ${kept?.[2]}`)
     : fail('confirm', JSON.stringify(confirmed))
-  const backToBrush = await run(`return !!document.querySelector('section[aria-label="Element"]') && !document.querySelector('.toolbar--locked')`)
+  const backToBrush = await run(`return !!document.querySelector('section[aria-label="Element"]') && !document.querySelector('.cell-bar')`)
   backToBrush ? ok('confirm returns to brush mode') : fail('brush mode after confirm', 'panel still in cells mode')
 } else {
   fail('Size slider', 'not found in cell mode')

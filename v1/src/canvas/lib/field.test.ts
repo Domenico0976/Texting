@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { samplePackedCellField } from './field.ts'
 import { defaultCellGlobals, packCellFrames, resolveCellFrames, type GlobalCellDefaults } from './cell-field.ts'
+import type { CornerValues } from './corner-radius.ts'
 
 const cols = 4
 const rows = 4
@@ -90,4 +91,21 @@ test('T151: both axes wrap leaves no clip at all', () => {
   const built = build({}, [{ id: 1, x: cols - 1, y: rows - 1, fill: 1 }])
   const corner = sample({ x: -0.2, y: -0.2 }, built, { wrapX: true, wrapY: true })
   assert.ok(corner.distance < 0, `both axes wrap onto the filled corner cell: ${corner.distance}`)
+})
+
+test('T200: each corner takes its own radius', () => {
+  const withCorners = (factors: CornerValues) =>
+    build({ roundness: 0.9, cornerFactors: factors, goopDiameter: 0 })
+  const tlBig = withCorners([1, 0.1, 0.1, 0.1])
+  const brBig = withCorners([0.1, 0.1, 1, 0.1])
+  const tlPoint = { x: 0.05, y: 0.95 }
+  const brPoint = { x: 0.95, y: 0.05 }
+  assert.ok(
+    sample(tlPoint, tlBig).distance > sample(tlPoint, brBig).distance,
+    'a big top-left radius cuts the top-left corner',
+  )
+  assert.ok(
+    sample(brPoint, brBig).distance > sample(brPoint, tlBig).distance,
+    'a big bottom-right radius cuts the bottom-right corner',
+  )
 })

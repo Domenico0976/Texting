@@ -140,9 +140,12 @@ export type ReactSelection = {
 
 /** Find the tree position of a runtime target + scope (for opening the picker on the current row). */
 export function locateLeaf(target: string | null, scope: ReactScope): ReactSelection {
+  // the row registry uses the canonical cell names, the tree keeps the older aliases
+  const TREE_ALIAS: Record<string, string> = { 'cell.size': 'cell.scale', 'cell.roundness': 'cell.cornerRadius' }
+  const wanted = target === null ? null : TREE_ALIAS[target] ?? target
   for (const element of REACT_TREE) {
     for (const branch of element.branches) {
-      const leaf = branch.leaves.find((item) => item.target === target && item.scope === scope && item.wired)
+      const leaf = branch.leaves.find((item) => item.target === wanted && item.scope === scope && item.wired)
       if (leaf) {
         return { elementId: element.id, elementLabel: element.label, branchId: branch.id, branchLabel: branch.label, leaf }
       }

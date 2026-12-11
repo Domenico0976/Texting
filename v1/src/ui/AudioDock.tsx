@@ -1,5 +1,5 @@
-﻿// AudioDock.tsx — Organism/AudioDock, presets-only view.
-// Spec: LOGIC-PAGES 01-editor §2.6 + §10, 04-animation-timeline §43,
+// AudioDock.tsx � Organism/AudioDock, presets-only view.
+// Spec: LOGIC-PAGES 01-editor �2.6 + �10, 04-animation-timeline �43,
 // T132 (Frequency/Range popovers), T134 (Range out of Reactivity).
 // The bar is identical collapsed/expanded: status, Presets/Scenes tabs,
 // BPM, transport, actions. The expanded dock is resizable by its top
@@ -13,13 +13,17 @@
 // Reactivity + Advanced side by side (audio calibration of the source
 // preset + target advanced params with violet-diamond audio links); the
 // REACT TO cell opens ReactToPicker. Every panel is part of the dock,
-// anchored above its button and clamped inside it — never a centered
+// anchored above its button and clamped inside it � never a centered
 // overlay, never clipped, never page overflow.
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { PRESET_COPY, presetCopy } from '../canvas/lib/preset-copy'
-import { DEFAULT_REACTIVITY, pathLabel, rowTargetKey, targetTaken, type PresetRow } from '../canvas/lib/preset-row'
+import { DEFAULT_REACTIVITY, pathLabel, rangeFor, rowTargetKey, targetTaken, type PresetRow } from '../canvas/lib/preset-row'
 import { DEFAULT_ROW_ANALYSIS } from '../canvas/lib/analysis'
 import { modulationFromConfig } from '../canvas/lib/modulation'
+import { PROPERTY_SPAN, type PropertyPath } from '../canvas/lib/modulation'
+import { dancingOf, type DancingParams } from '../canvas/lib/modulation'
+import type { ElementRange } from '../canvas/lib/element-resample'
+import { clampSpan } from '../canvas/lib/param-range.ts'
 import type { V0Audio } from '../audio/v0audio'
 import type { ReactLeaf } from '../audio/reactTo'
 import { Badge, Text } from './atoms'
@@ -32,15 +36,24 @@ import { ValueInput } from './ValueInput'
 import { Waveform } from './Waveform'
 import { FrequencyPanel, ReactivityPanel, AdvancedPanel, type LinkKey, type LinkState } from './DockPanels'
 import { ReactToPicker, type OpenCellPicker } from './ReactToPicker'
-import { formatCells, type CellCoord, type CellNames } from '../canvas/lib/cell-group'
+import { formatCells, type CellCoord, type CellGroup, type CellNames } from '../canvas/lib/cell-group'
+import { makeReactivityRow, freeCellsFor } from '../canvas/lib/reactivity-assign'
+import { makeShapePresetRow } from '../audio/presetRows'
+import { cn } from '../lib/cn'
+import { locateLeaf } from '../audio/reactTo'
 import { targetDisplay } from './target-display'
 import { PreviewCanvas, type PreviewConfig } from './PreviewCanvas'
 import type { GridOps } from '../canvas/components/main'
 
-const SNAP_HEIGHTS = [240, 320, 400, 480, 560, 640]
 const MIN_HEIGHT = 240
 const MAX_HEIGHT = 640
 const DEFAULT_HEIGHT = 360
+/** Where a drag from the collapsed bar commits to expanding: the point the waveform would show. */
+const EXPAND_PULL = 40
+/** Release within this of the ceiling snaps to it; anything between stays where the user left it. */
+const SNAP_RADIUS = 16
+/** Extra pull past the one-row block that closes the dock: the floor literally stops the drag. */
+const CLOSE_FORCE = 32
 
 const PANEL_WIDTHS = { picker: 748, frequency: 320, range: 300, twin: 920 } as const
 
@@ -85,7 +98,7 @@ function BpmField({ manual, detected, onChange }: { manual: number | null; detec
         className="value-input dock__bpmvalue"
         inputMode="numeric"
         aria-label="Manual BPM, empty means automatic"
-        title="Manual BPM — empty means automatic"
+        title="Manual BPM � empty means automatic"
         value={shown}
         placeholder={detected != null ? String(Math.round(detected)) : '--'}
         onFocus={(event) => {
@@ -109,7 +122,7 @@ function BpmField({ manual, detected, onChange }: { manual: number | null; detec
           }
         }}
       />
-      <Text variant="caption" tone="muted">BPM{manual != null ? ' · manual' : ''}</Text>
+      <Text variant="caption" tone="muted">BPM{manual != null ? ' � manual' : ''}</Text>
     </div>
   )
 }
@@ -168,7 +181,7 @@ function DockVolume({ audio }: { audio: V0Audio }) {
 }
 
 /**
- * DockBar — the single dock header, identical collapsed and expanded
+ * DockBar � the single dock header, identical collapsed and expanded
  * (Figma expanded bar is the reference: status, view switch, transport,
  * actions). One component, rendered in both states, so the two can never
  * drift apart. Order follows Figma: file, switch, spacer, time, BPM,
@@ -257,7 +270,6 @@ export function AudioDock({
   audio,
   rows,
   onRows,
-  onAdd,
   zoom,
   onZoom,
   onPickCanvas,
@@ -266,13 +278,15 @@ export function AudioDock({
   focusBinding,
   cellNames,
   onHoverCells,
+  dancing,
+  onDancing,
+  elementRange,
 }: {
   expanded: boolean
   onToggle: () => void
   audio: V0Audio
   rows: PresetRow[]
   onRows: (rows: PresetRow[]) => void
-  onAdd: () => void
   zoom: number
   onZoom: (zoom: number) => void
   /** cell picking runs on the real canvas (EditorScreen frames it) */
@@ -285,6 +299,11 @@ export function AudioDock({
   cellNames?: CellNames
   /** T177: cells of the hovered preset row, highlighted on the canvas. */
   onHoverCells?: (cells: CellCoord[] | null) => void
+  /** T205: base trims of the dancing effect (the calibration menu edits them). */
+  dancing?: Partial<DancingParams>
+  onDancing?: (change: Partial<DancingParams>) => void
+  /** T210: the live element ranges, so the range card never offers values the shape cannot reach. */
+  elementRange?: ElementRange | null
 }) {
   const file = useRef<HTMLInputElement>(null)
   const dockRef = useRef<HTMLDivElement>(null)
@@ -292,7 +311,15 @@ export function AudioDock({
   const openerRef = useRef<HTMLElement | null>(null)
   const btnRefs = useRef(new Map<string, HTMLElement>())
   const [height, setHeight] = useState(DEFAULT_HEIGHT)
+  // true while a resize drag runs: no height transition, the pointer owns the size
+  const [dragging, setDragging] = useState(false)
+  const closeTimer = useRef<number | null>(null)
+  useEffect(() => () => {
+    if (closeTimer.current) window.clearTimeout(closeTimer.current)
+  }, [])
   const [panel, setPanel] = useState<PanelState>(null)
+  // T213: a new preset is a pending row - the ReactTo opens first, nothing lands until the target is chosen
+  const [pending, setPending] = useState<PresetRow | null>(null)
   const [float, setFloat] = useState<FloatPos>(null)
   const [pickerPicking, setPickerPicking] = useState(false)
   const [preview, setPreview] = useState<{ rowId: string; left: number; bottom: number } | null>(null)
@@ -331,6 +358,8 @@ export function AudioDock({
   const closePanel = (focusOpener = true) => {
     setPanel(null)
     setFloat(null)
+    // a pending row that closes without an apply is dropped: cancel really cancels
+    setPending(null)
     if (focusOpener) openerRef.current?.focus()
   }
 
@@ -346,6 +375,38 @@ export function AudioDock({
       const current = row.modulations[0]
       if (!current) return row
       return { ...row, modulations: [{ ...current, ...change }] }
+    }))
+  }
+  /** T204: the range window of the modulation; the depth stays its signed width. T207: the window
+   *  never leaves the values the target actually has (its property span). */
+  const patchRange = (id: string, range: [number, number]) => {
+    onRows(rows.map((row) => {
+      if (row.id !== id) return row
+      const current = row.modulations[0]
+      if (!current) return row
+      const span = PROPERTY_SPAN[rowTargetKey(row) as PropertyPath] ?? [0, 1]
+      const [lo, hi] = clampSpan(range[0], range[1], span[0], span[1])
+      return { ...row, depth: hi - lo, modulations: [{ ...current, reactivity: { ...current.reactivity, range: [lo, hi] as [number, number] } }] }
+    }))
+  }
+  /** T210: the dock reads the modulation window; depth stays its width. */
+  const modRange = (row: PresetRow): [number, number] => {
+    const range = row.modulations[0]?.reactivity.range
+    if (!range) return [0, row.depth]
+    return [Math.min(range[0], range[1]), Math.max(range[0], range[1])]
+  }
+  /** T210: editing the depth keeps the window consistent (depth = width). */
+  const patchDepth = (id: string, depth: number) => {
+    onRows(rows.map((row) => {
+      if (row.id !== id) return row
+      return {
+        ...row,
+        depth,
+        modulations: row.modulations.map((m) => ({
+          ...m,
+          reactivity: { ...m.reactivity, range: [m.reactivity.range[0], m.reactivity.range[0] + depth] as [number, number] },
+        })),
+      }
     }))
   }
   const resetTarget = (id: string) => {
@@ -410,43 +471,72 @@ export function AudioDock({
     edge: row.savedAdvanced?.edge === undefined,
   })
 
+  /** The row a target choice produces: path, scope, cells and the window of the new type. */
+  const targetPatch = (row: PresetRow, leaf: ReactLeaf, elementLabel: string, pickedCells: CellCoord[] = []): PresetRow => {
+    const target = leaf.target
+    if (!target) return row
+    const source = row.modulations[0]?.source ?? 'db'
+    // The Modulation shape still carries range/force for picker compatibility; the row runtime
+    // uses `depth` and the per-source `analysis` block instead.
+    const reactivity = {
+      ...(row.modulations[0]?.reactivity ?? {
+        band: [...row.band] as [number, number],
+        response: row.reactivity.response,
+        range: [0, row.depth] as [number, number],
+        force: 0.75,
+        curve: row.reactivity.curve,
+      }),
+      // T211: a new target gets its own window - a scale range never survives on a rotation
+      range: rangeFor(target),
+    }
+    // T178: the cells picked in the canvas picker are the binding's cells.
+    const cell = leaf.scope === 'cells' ? pickedCells.map((c) => ({ ...c })) : []
+    return {
+      ...row,
+      path: {
+        scene: 'Scene 1',
+        element: elementLabel === 'Cell' ? 'Grid' : elementLabel,
+        ...(leaf.scope === 'cells' ? { cell: row.path.cell ?? 'Cell 3x5' } : {}),
+        param: leaf.label,
+      },
+      scope: leaf.scope,
+      cells: cell,
+      // the depth is the signed width of the new window
+      depth: reactivity.range[1] - reactivity.range[0],
+      modulations: [{
+        ...modulationFromConfig(`${row.id}:${target}`, source, reactivity, target),
+        enabled: true,
+        ...(leaf.motion ? { motion: leaf.motion } : {}),
+        ...(leaf.direction ? { direction: leaf.direction } : {}),
+      }],
+    }
+  }
   const applyTarget = (leaf: ReactLeaf, elementLabel: string, branchLabel: string, rowId: string, pickedCells: CellCoord[] = []) => {
+    void branchLabel
     const target = leaf.target
     if (!target) return
     onRows(rows.map((row) => {
       if (row.id !== rowId) return row
-      if (targetTaken(rows, rowId, target, leaf.scope)) return row
-      const source = row.modulations[0]?.source ?? 'db'
-      // The Modulation shape still carries range/force for picker compatibility; the row runtime
-      // uses `depth` and the per-source `analysis` block instead.
-      const reactivity = row.modulations[0]?.reactivity ?? {
-        band: [...row.band] as [number, number],
-        response: row.reactivity.response,
-        range: [1, 0.55] as [number, number],
-        force: 0.75,
-        curve: row.reactivity.curve,
-      }
-      // T178: the cells picked in the canvas picker are the binding's cells.
-      const cell = leaf.scope === 'cells' ? pickedCells.map((c) => ({ ...c })) : []
-      return {
-        ...row,
-        path: {
-          scene: 'Scene 1',
-          element: elementLabel === 'Cell' ? 'Grid' : elementLabel,
-          ...(leaf.scope === 'cells' ? { cell: row.path.cell ?? 'Cell 3x5' } : {}),
-          param: leaf.label,
-        },
-        scope: leaf.scope,
-        cells: cell,
-        modulations: [{
-          ...modulationFromConfig(`${row.id}:${target}`, source, reactivity, target),
-          enabled: true,
-          ...(leaf.motion ? { motion: leaf.motion } : {}),
-          ...(leaf.direction ? { direction: leaf.direction } : {}),
-        }],
-      }
+      if (targetTaken(rows, rowId, target, leaf.scope, pickedCells)) return row
+      return targetPatch(row, leaf, elementLabel, pickedCells)
     }))
   }
+
+  // T192: every cell-scope binding is a persistent group. The ReactTo panel edits these real
+  // groups, so a group lives while its modulation does and stays visible across assignments.
+  // T213: the pending row is a group too, so picking cells before the row exists still works.
+  const cellGroups: CellGroup[] = (pending ? [pending, ...rows] : rows)
+    .filter((row) => row.scope === 'cells' && row.cells.length)
+    .map((row) => {
+      const seed = locateLeaf(rowTargetKey(row), 'cells')
+      return {
+        id: row.id,
+        label: row.path.cell ?? row.path.param,
+        cells: row.cells.map((c) => ({ ...c })),
+        branchId: seed.branchId,
+        leafId: seed.leaf.id,
+      }
+    })
 
   const openPanel = (kind: 'picker' | 'frequency' | 'reactivity', rowId: string, el: HTMLElement | null) => {
     if (el) {
@@ -460,6 +550,13 @@ export function AudioDock({
       }
       return { kind, rowId }
     })
+  }
+
+  /** T213: Add opens the ReactTo for a pending row. Cancel drops it; Apply creates it (no source). */
+  const addPreset = (anchor: HTMLElement) => {
+    const draft: PresetRow = { ...makeShapePresetRow(), presetId: '', modulations: [] }
+    setPending(draft)
+    openPanel('picker', draft.id, anchor)
   }
 
   // T143: a diamond click in the inspector opens the source panel of that exact binding.
@@ -532,46 +629,156 @@ export function AudioDock({
   }, [panel, pickerPicking])
 
 
+  // T214: the expanded floor keeps the presets section visible, whatever the row height is; the
+  // 1.5-row line is only a snap stop, and the ceiling is the max height.
+  const dockMetrics = (): { rowH: number; chrome: number } => {
+    const el = dockRef.current
+    if (!el) return { rowH: 56, chrome: MIN_HEIGHT - 56 }
+    // the row height comes from a real row; without rows the table still keeps its head
+    const rowH = (el.querySelector('.dock__rows .mod-row') as HTMLElement | null)?.getBoundingClientRect().height || 56
+    const table = el.querySelector('.dock__table') as HTMLElement | null
+    if (!table) return { rowH, chrome: MIN_HEIGHT - 56 }
+    const head = table.querySelector('.mod-head') as HTMLElement | null
+    const dockRect = el.getBoundingClientRect(), tableRect = table.getBoundingClientRect()
+    // everything that is not the rows area: above the table + table head + the panel's own bottom
+    // padding (the table is content-sized, so its distance to the bottom is not a fixed cost).
+    // Independent of how many rows there are, so full and empty presets give the same chrome.
+    const panel = el.querySelector('.dock__panel') as HTMLElement | null
+    const padBottom = panel ? parseFloat(getComputedStyle(panel).paddingBottom) || 0 : 0
+    const above = tableRect.top - dockRect.top
+    return { rowH, chrome: Math.max(56, Math.round(above + (head?.getBoundingClientRect().height ?? 0) + padBottom)) }
+  }
+  /** Below this the presets would show less than one row: the dock goes compact. */
+  const minDockHeight = (): number => {
+    const { rowH, chrome } = dockMetrics()
+    return Math.min(MAX_HEIGHT, Math.round(chrome + rowH))
+  }
+  /** The presets section at most its content: the dock never grows past what the rows need. */
+  const rowsContentHeight = (): number => {
+    const el = dockRef.current
+    const rowsEl = el?.querySelector('.dock__rows') as HTMLElement | null
+    const head = el?.querySelector('.dock__table .mod-head') as HTMLElement | null
+    if (!rowsEl || !head) return 0
+    return head.getBoundingClientRect().height + rowsEl.scrollHeight
+  }
+  const maxDockHeight = (): number => {
+    const { chrome } = dockMetrics()
+    const viewportCap = Math.round(window.innerHeight * 0.7)
+    return Math.max(minDockHeight(), Math.min(MAX_HEIGHT, viewportCap, chrome + rowsContentHeight()))
+  }
+
   if (!expanded) {
     return (
       <div className="dock" aria-label="Audio dock, collapsed">
+        <div
+          className="dock__resize dock__resize--compact"
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Expand audio dock"
+          tabIndex={0}
+          onPointerDown={(event) => {
+            event.preventDefault()
+            const startY = event.clientY
+            let opened = false
+            const move = (e: PointerEvent) => {
+              const pulled = startY - e.clientY
+              if (pulled <= EXPAND_PULL) return
+              if (closeTimer.current) { window.clearTimeout(closeTimer.current); closeTimer.current = null }
+              if (!opened) {
+                opened = true
+                setDragging(true)
+                // mount at the bar height, then grow: the transition carries the pull instead of a jump
+                setHeight(56)
+                onToggle()
+                return
+              }
+              // the bar is the origin of the pull, and the expanded dock never goes under its floor
+              const minH = minDockHeight()
+              const maxH = maxDockHeight()
+              setHeight(Math.min(maxH, Math.max(minH, 56 + pulled)))
+            }
+            const up = () => {
+              window.removeEventListener('pointermove', move)
+              window.removeEventListener('pointerup', up)
+              setDragging(false)
+            }
+            window.addEventListener('pointermove', move)
+            window.addEventListener('pointerup', up)
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowUp' || event.key === 'Enter') { event.preventDefault(); onToggle() }
+          }}
+        />
         <DockBar audio={audio} expanded={expanded} onToggle={onToggle} fileRef={file} />
       </div>
     )
   }
 
-  const activeRow = panel ? rows.find((row) => row.id === panel.rowId) ?? null : null
+  const activeRow = panel
+    ? (pending && panel.rowId === pending.id ? pending : rows.find((row) => row.id === panel.rowId) ?? null)
+    : null
   const activeTarget = activeRow ? rowTargetKey(activeRow) : null
   const previewRow = preview ? rows.find((row) => row.id === preview.rowId) ?? null : null
+  // never render taller than the content allows (the rows may have shrunk since the last drag)
+  const shownHeight = Math.min(height, maxDockHeight())
 
   return (
-    <div ref={dockRef} className="dock dock--expanded" aria-label="Audio dock, presets" style={{ height }}>
+    <div ref={dockRef} className={cn('dock dock--expanded', dragging && 'dock--dragging')} aria-label="Audio dock, presets" style={{ height: shownHeight }}>
       <div
         className="dock__resize"
         role="separator"
         aria-orientation="horizontal"
         aria-label="Resize audio dock"
-        aria-valuemin={MIN_HEIGHT}
-        aria-valuemax={MAX_HEIGHT}
-        aria-valuenow={Math.round(height)}
+        aria-valuemin={Math.round(minDockHeight())}
+        aria-valuemax={Math.round(maxDockHeight())}
+        aria-valuenow={Math.round(shownHeight)}
         tabIndex={0}
         onPointerDown={(event) => {
           const el = dockRef.current
           if (!el) return
+          // a drag must resize, never start a text selection in the content behind
+          event.preventDefault()
           event.currentTarget.setPointerCapture(event.pointerId)
+          if (closeTimer.current) { window.clearTimeout(closeTimer.current); closeTimer.current = null }
+          // smooth: the drag follows the pointer with no transition, the release settles with one
+          setDragging(true)
           const startY = event.clientY
           const startH = el.getBoundingClientRect().height
+          const minH = minDockHeight()
+          const maxH = maxDockHeight()
+          let closing = false
+          const closeNow = () => {
+            if (closing) return
+            closing = true
+            el.style.height = '56px'
+            closeTimer.current = window.setTimeout(() => {
+              closeTimer.current = null
+              el.style.height = ''
+              onToggle()
+            }, 180)
+          }
           const move = (e: PointerEvent) => {
-            const next = Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, startH + (startY - e.clientY)))
-            el.style.height = `${next}px`
+            if (closing) return
+            const raw = startH + (startY - e.clientY)
+            if (raw < minH) {
+              // the dock literally blocks on the one-row line; only a deliberate extra pull closes it
+              el.style.height = `${minH}px`
+              if (minH - raw > CLOSE_FORCE) closeNow()
+              return
+            }
+            el.style.height = `${Math.min(maxH, raw)}px`
           }
           const up = (e: PointerEvent) => {
-            const raw = Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, startH + (startY - e.clientY)))
-            const snapped = SNAP_HEIGHTS.reduce((best, snap) => (Math.abs(snap - raw) <= 14 && Math.abs(snap - raw) < Math.abs(best - raw) ? snap : best), raw)
-            el.style.height = ''
-            setHeight(snapped)
+            const raw = startH + (startY - e.clientY)
             window.removeEventListener('pointermove', move)
             window.removeEventListener('pointerup', up)
+            setDragging(false)
+            if (closing) return
+            // free between the one-row block and the ceiling; the ceiling snaps
+            let snapped = Math.min(maxH, Math.max(minH, raw))
+            if (Math.abs(raw - maxH) <= SNAP_RADIUS) snapped = maxH
+            el.style.height = ''
+            setHeight(snapped)
           }
           window.addEventListener('pointermove', move)
           window.addEventListener('pointerup', up)
@@ -579,7 +786,8 @@ export function AudioDock({
         onKeyDown={(event) => {
           if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
             event.preventDefault()
-            setHeight(Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, height + (event.key === 'ArrowUp' ? 24 : -24))))
+            const minH = minDockHeight(), maxH = maxDockHeight()
+            setHeight(Math.min(maxH, Math.max(minH, height + (event.key === 'ArrowUp' ? 24 : -24))))
           }
         }}
       />
@@ -601,7 +809,7 @@ export function AudioDock({
         <div className="dock__table" role="table" aria-label="Audio presets" onScroll={() => { closePreview(0); if (!pickerPicking) closePanel(false) }}>
           {rows.length === 0 ? (
             <div className="mod-row mod-head" role="row">
-              <button type="button" className="dock-headadd" onClick={onAdd} aria-label="Add new preset">
+              <button type="button" className="dock-headadd" onClick={(event) => addPreset(event.currentTarget)} aria-label="Add new preset">
                 <Icon name="plus" size={16} />
                 <span>Presets</span>
               </button>
@@ -609,14 +817,14 @@ export function AudioDock({
           ) : (
           <>
           <div className="mod-row mod-head" role="row">
-            <button type="button" className="dock-headadd" onClick={onAdd} aria-label="Add new preset">
+            <button type="button" className="dock-headadd" onClick={(event) => addPreset(event.currentTarget)} aria-label="Add new preset">
               <Icon name="plus" size={16} />
               <span>Presets</span>
             </button>
             <Text variant="caption" tone="muted">React to</Text>
             <Text variant="caption" tone="muted">Source</Text>
             <Text variant="caption" tone="muted">Sensitivity</Text>
-            <Text variant="caption" tone="muted">Depth</Text>
+            <Text variant="caption" tone="muted">Range</Text>
             <Text variant="caption" tone="muted">Frequency</Text>
             <span aria-hidden="true" />
           </div>
@@ -679,21 +887,21 @@ export function AudioDock({
                     ) : null}
                   </div>
                   <div className="mod-cell">
-                    <Select
-                      value={presetLabel}
-                      options={PRESET_COPY.map((p) => p.id)}
-                      width={120}
-                      label={`Source preset for ${pathLabel(row.path)}`}
-                      onChange={(value) => patch(row.id, { presetId: value })}
-                    />
-                    <IconButton
-                      icon="settings"
-                      label={`Reactivity and advanced for ${pathLabel(row.path)}`}
+                    <button
+                      type="button"
+                      className={cn('dock-source', !presetLabel && 'dock-source--empty')}
                       ref={(el) => {
                         if (el) btnRefs.current.set(`${row.id}:reactivity`, el)
                       }}
                       onClick={(event) => openPanel('reactivity', row.id, event.currentTarget)}
-                    />
+                      aria-label={presetLabel
+                        ? `Source for ${pathLabel(row.path)}: ${presetLabel}. Open Reactivity panel.`
+                        : `No source for ${pathLabel(row.path)}. Open Reactivity panel.`}
+                      title={presetLabel ? `Source ${presetLabel} - open Reactivity` : 'No source yet: pick one in Reactivity'}
+                    >
+                      {presetLabel ? null : <Icon name="alert-circle" size={14} />}
+                      <span className="truncate">{presetLabel || 'No source'}</span>
+                    </button>
                   </div>
                   <div className="mod-cell">
                     <Slider
@@ -722,10 +930,10 @@ export function AudioDock({
                       if (el) btnRefs.current.set(`${row.id}:range`, el)
                     }}
                     onClick={(event) => openPanel('reactivity', row.id, event.currentTarget)}
-                    aria-label={`Depth for ${pathLabel(row.path)}: ${row.depth}. Open Reactivity panel.`}
+                    aria-label={`Range for ${pathLabel(row.path)}: ${modRange(row)[0].toFixed(2)} to ${modRange(row)[1].toFixed(2)}. Open Reactivity panel.`}
                   >
                     <span className="dock-cell__dot" aria-hidden="true" />
-                    <Text variant="value">{row.depth > 0 ? '+' : ''}{row.depth.toFixed(2)}</Text>
+                    <Text variant="value">{modRange(row)[0].toFixed(2)}-{modRange(row)[1].toFixed(2)}</Text>
                   </button>
                   <button
                     type="button"
@@ -773,16 +981,53 @@ export function AudioDock({
               scene="Scene 1"
               initialTarget={rowTargetKey(activeRow)}
               initialScope={activeRow.scope}
-              initialCells={activeRow.cells}
-              cellCount={activeRow.cells.length}
+              activeRowId={activeRow.id}
+              groups={cellGroups}
               cellNames={cellNames}
               style={{ maxHeight: float.maxHeight }}
               openCellPicker={onPickCanvas}
               onPickingChange={onPickingChange}
               onClose={() => closePanel(true)}
-              onApply={(leaf, elementLabel, branchLabel, cells) => {
-                applyTarget(leaf, elementLabel, branchLabel, activeRow.id, cells)
+              onApply={(leaf, rowId) => {
+                if (pending && rowId === pending.id) {
+                  // the target is chosen: the row is created now, with no source (the source cell warns)
+                  const created = { ...targetPatch(pending, leaf, leaf.scope === 'cells' ? 'Cell' : 'Shape', pending.cells), presetId: '' }
+                  onRows([created, ...rows])
+                  closePanel(false)
+                  return
+                }
+                const row = rows.find((item) => item.id === rowId)
+                applyTarget(leaf, leaf.scope === 'cells' ? 'Cell' : 'Shape', '', rowId, row && row.scope === 'cells' ? row.cells : [])
                 closePanel(false)
+              }}
+              onGroupCreate={(cells, leaf) => {
+                if (pending) {
+                  setPending({ ...pending, scope: 'cells', cells: cells.map((c) => ({ ...c })) })
+                  return pending.id
+                }
+                if (!leaf.target) return
+                const free = freeCellsFor(rows, leaf.target, cells)
+                if (!free.length) return
+                const created = makeReactivityRow({ target: leaf.target, base: 0, max: 1, scope: 'cells', cells: free, label: leaf.label })
+                onRows([created, ...rows])
+                return created.id
+              }}
+              onGroupCells={(id, cells) => {
+                if (pending && id === pending.id) {
+                  setPending({ ...pending, cells: cells.map((c) => ({ ...c })) })
+                  return
+                }
+                const row = rows.find((item) => item.id === id)
+                const target = row ? rowTargetKey(row) : null
+                const free = target ? freeCellsFor(rows.filter((item) => item.id !== id), target, cells) : cells
+                onRows(rows.map((item) => (item.id === id ? { ...item, cells: free } : item)))
+              }}
+              onGroupDelete={(id) => {
+                if (pending && id === pending.id) {
+                  setPending({ ...pending, cells: [] })
+                  return
+                }
+                onRows(rows.filter((row) => row.id !== id))
               }}
             />
           ) : panel.kind === 'frequency' ? (
@@ -814,10 +1059,26 @@ export function AudioDock({
                 onPresetChange={(presetId) => patch(activeRow.id, { presetId, analysis: { ...DEFAULT_ROW_ANALYSIS } })}
                 onPatchReactivity={(change) => patchReactivity(activeRow.id, change)}
                 onPatchAnalysis={(change) => patch(activeRow.id, { analysis: { ...activeRow.analysis, ...change } })}
-                onDepth={(depth) => patch(activeRow.id, { depth })}
+                onPatchSignal={(change) => patch(activeRow.id, { signal: { ...activeRow.signal, ...change } })}
+                onPatchRange={(range) => patchRange(activeRow.id, range)}
+                onSensitivity={(value) => patch(activeRow.id, { sensitivity: value })}
+                onDepth={(depth) => patchDepth(activeRow.id, depth)}
                 onManualBpm={audio.setManualBpm}
                 onToggleEnabled={(enabled) => patch(activeRow.id, { enabled })}
                 onResetAudio={() => patch(activeRow.id, { depth: 0, reactivity: { ...DEFAULT_REACTIVITY }, analysis: { ...DEFAULT_ROW_ANALYSIS } })}
+                elementRange={elementRange}
+                sample={() => {
+                  const preset = PRESET_COPY.find((item) => item.id === activeRow.presetId)
+                  const engine = audio.engine
+                  if (!engine) return 0
+                  return Math.max(0, Math.min(1, engine.value(preset?.reactTo ?? 'db')))
+                }}
+                scatter={dancingOf(dancing ?? null).grain}
+                speed={dancingOf(dancing ?? null).speed}
+                onScatter={(grain) => onDancing?.({ grain })}
+                onSpeed={(speed) => onDancing?.({ speed })}
+                autoGain={activeRow.signal?.autoGain}
+                onAutoGain={(autoGain) => patch(activeRow.id, { signal: { ...activeRow.signal, autoGain } })}
                 onClose={() => closePanel(true)}
               />
               <AdvancedPanel
@@ -842,7 +1103,7 @@ export function AudioDock({
 
       {/* Hover preview: the real canvas (seeded from the editor grid) with
           the linked cells in orange, autoplay on open. Builds only the
-          canvas surface — ProjectCard consumes this same component. */}
+          canvas surface � ProjectCard consumes this same component. */}
       {preview && previewRow && previewConfig ? (
         <div
           className="dock-hover-preview"

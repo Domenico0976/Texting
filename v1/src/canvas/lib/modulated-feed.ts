@@ -13,6 +13,8 @@ export type DebugModulation = {
   scope?: 'shape' | 'cells'
   applied: boolean
   delta: number
+  /** T208: the pinned value when the row has a range; it is the parameter's real value */
+  absolute?: number
   cells?: { x: number; y: number }[]
 }
 
@@ -129,8 +131,11 @@ export const buildKnobFeed = (input: {
   const eps = input.epsilon ?? 1e-4
   const selection = input.selection ?? []
   const deltas = new Map<string, number>()
+  const absolutes = new Map<string, number>()
   for (const m of input.readings ?? []) {
-    if (!m.applied || !Number.isFinite(m.delta) || typeof m.target !== 'string') continue
+    if (!m.applied || typeof m.target !== 'string') continue
+    if (m.absolute !== undefined && Number.isFinite(m.absolute)) absolutes.set(m.target, m.absolute)
+    if (!Number.isFinite(m.delta)) continue
     if (m.scope === 'cells') continue
     deltas.set(m.target, (deltas.get(m.target) ?? 0) + m.delta)
   }
@@ -147,7 +152,8 @@ export const buildKnobFeed = (input: {
     if (typeof base !== 'number' || !Number.isFinite(base)) continue
     const delta = deltas.get(path) ?? 0
     const span = input.spans?.[path]
-    const raw = base + delta
+    // T208: the runtime pins the value when the row has a range; the feed shows that, not base + delta
+    const raw = absolutes.get(path) ?? base + delta
     const value = span ? Math.min(Math.max(raw, span[0]), span[1]) : raw
     out[path] = { base, value, assigned: assigned.has(path), active: Math.abs(delta) > eps }
   }

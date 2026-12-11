@@ -7,6 +7,8 @@
 import Quoin, { type CellIdentityEntry, type FieldDebugSnapshot, type GridOps, type GridSnapshot } from '../canvas/components/main'
 import type { AudioEngine, CellAudioDebug, CellCoord } from '../canvas/lib/audio'
 import type { CellOverride } from '../canvas/lib/cell-field'
+import type { CornerValues } from '../canvas/lib/corner-radius.ts'
+import type { DancingParams } from '../canvas/lib/modulation'
 import type { ElementRange } from '../canvas/lib/element-resample'
 import type { PresetRow } from '../canvas/lib/preset-row'
 import type { ToolId } from './Toolbar'
@@ -30,11 +32,14 @@ export function CanvasStage({
   cellSize = 1,
   cellRotation = 0,
   cellOpacity = 1,
+  cornerFactors,
+  dancing,
   elementOffsetX = 0,
   elementOffsetY = 0,
   elementRotation = 0,
   elementScale = 1,
   elementOpacity = 1,
+  animationPreset = 'smooth',
   cornerRadius = 0.5,
   innerRadius = 1,
   ink = '#202020',
@@ -88,12 +93,18 @@ export function CanvasStage({
   cellSize?: number
   cellRotation?: number
   cellOpacity?: number
+  /** T200: per-corner factors of the cell roundness (TL TR BR BL) */
+  cornerFactors?: CornerValues
+  /** T205: base trims of the dancing effect (scatter, speed) */
+  dancing?: Partial<DancingParams> | null
   /** T152: element-layer base (offset in cells, rotation degrees, scale ratio, opacity 0..1) */
   elementOffsetX?: number
   elementOffsetY?: number
   elementRotation?: number
   elementScale?: number
   elementOpacity?: number
+  /** S7: animation preset id shared by manual edits and reactivity */
+  animationPreset?: string
   /** corner system base, prop units 0..1 (engine halves) */
   cornerRadius?: number
   innerRadius?: number
@@ -163,11 +174,14 @@ export function CanvasStage({
         cellSize={cellSize}
         cellRotation={cellRotation}
         cellOpacity={cellOpacity}
+        cornerFactors={cornerFactors}
+        dancing={dancing}
         elementOffsetX={elementOffsetX}
         elementOffsetY={elementOffsetY}
         elementRotation={elementRotation}
         elementScale={elementScale}
         elementOpacity={elementOpacity}
+        animationPreset={animationPreset}
         cornerRadius={cornerRadius}
         innerRadius={innerRadius}
         gridlines={gridlines}

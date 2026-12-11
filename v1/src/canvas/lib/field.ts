@@ -39,18 +39,28 @@ type PackedCell = GoopCell & {
   aspect: number
   rotation: number
   innerRadius: number
+  /** T200: the four corner radii (TL TR BR BL) of the cell body */
+  corners: readonly [number, number, number, number]
+}
+
+/** T200: the corner radius of one quadrant, in the rotated local frame (y up = visual top). */
+const cornerAt = (x: number, y: number, corners: readonly [number, number, number, number]): number => {
+  const index = y >= 0 ? (x >= 0 ? 1 : 0) : (x >= 0 ? 2 : 3)
+  return finite(corners[index], 1)
 }
 
 export const samplePackedCellField = (input: FieldSampleInput): FieldSample => {
   const cols = Math.max(1, Math.floor(input.cols)), rows = Math.max(1, Math.floor(input.rows))
   const stride = Math.max(1, Math.round(Math.sqrt(input.packed.primitive.length / 4)))
   const g = input.globals
+  const globalCorners = (g.cornerFactors ?? [1, 1, 1, 1]).map((factor) => clamp(g.roundness * factor, 0, 1)) as unknown as [number, number, number, number]
   const fallback: PackedCell = {
     x: 0, y: 0,
     size: clamp(1 - 2 * g.padding, 0, 1.5), roundness: g.roundness, aspect: g.aspect,
     rotation: g.rotation * Math.PI / 180, opacity: g.opacity, innerRadius: g.innerRadius,
     diameter: g.goopDiameter, force: g.goopForce, decay: g.goopDecay, pinch: g.bridgePinch,
     fill: clamp(finite(input.outsideFill, 0), 0, 1),
+    corners: globalCorners,
   }
   const read = (cx: number, cy: number): PackedCell => {
     let x = cx, y = cy, inside = x >= 0 && y >= 0 && x < cols && y < rows
@@ -66,6 +76,13 @@ export const samplePackedCellField = (input: FieldSampleInput): FieldSample => {
       diameter: finite(p.junction[o + 3], fallback.diameter), force: finite(p.junction[o], fallback.force),
       decay: finite(p.junction[o + 1], fallback.decay), pinch: finite(p.junction[o + 2], fallback.pinch),
       fill: finite(p.surface[o + 3], fallback.fill),
+      // T200: TL is the roundness slot; TR/BR/BL ride surface.b, motion.b, motion.a
+      corners: [
+        finite(p.primitive[o + 1], fallback.corners[0]),
+        finite(p.surface[o + 2], fallback.corners[1]),
+        finite(p.motion[o + 2], fallback.corners[2]),
+        finite(p.motion[o + 3], fallback.corners[3]),
+      ],
     }
   }
 
@@ -89,10 +106,11 @@ export const samplePackedCellField = (input: FieldSampleInput): FieldSample => {
 
   const primitiveDistance = (value: PackedCell, lx: number, ly: number): { distance: number; inradius: number; shape: number } => {
     const { hx, hy } = primitiveExtents(value)
-    // T95: cornerRadius is the only owner of the cell radius; goop never flattens it.
-    const radius = Math.min(hx, hy) * value.roundness
     const cs = Math.cos(value.rotation), sn = Math.sin(value.rotation)
     const rx = lx * cs + ly * sn, ry = -lx * sn + ly * cs
+    // T95: cornerRadius is the only owner of the cell radius; goop never flattens it.
+    // T200: each quadrant takes its own corner radius (TL TR BR BL), scaled by the cell.
+    const radius = Math.min(hx, hy) * cornerAt(rx, ry, value.corners)
     const box = roundedBox(rx, ry, hx, hy, radius)
     const growingDisc = Math.hypot(lx, ly) - value.fill
     // T99: `shape` is the bare silhouette (no fill disc) so an empty cell can act as a void.

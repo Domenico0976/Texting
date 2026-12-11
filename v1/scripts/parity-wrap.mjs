@@ -54,6 +54,29 @@ const shoot = async (file) => {
 
 await fillAll()
 
+// T200: optionally exercise the per-corner radius path (V1_CORNERS=1): unlink the four corners
+// and give them different values, so the CPU/GPU comparison covers the per-quadrant SDF.
+if (process.env.V1_CORNERS) {
+  await ev(`const tab=[...document.querySelectorAll('.inspector__rail-btn')].find((b)=>b.getAttribute('aria-label')?.startsWith('Grid'));if(!tab)throw new Error('no Grid tab');tab.click();return 1`)
+  await sleep(300)
+  await ev(`const b=document.querySelector('.inspector .radius-control__link');if(!b)throw new Error('no link');b.click();return 1`)
+  await sleep(200)
+  const setCorner = async (label, v) => {
+    await ev(`const i=document.querySelector('input[aria-label="${label}"]')
+      if (!i) throw new Error('no ${label}')
+      i.focus()
+      const set=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set; set.call(i,'${v}'); i.dispatchEvent(new Event('input',{bubbles:true}))
+      i.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))
+      return i.value`)
+    await sleep(200)
+  }
+  await setCorner('Top left radius', '0.15')
+  await setCorner('Top right radius', '0.35')
+  await setCorner('Bottom right radius', '0.6')
+  await setCorner('Bottom left radius', '0.9')
+  await sleep(1500)
+}
+
 if (mode === 'shot') {
   const shot = await shoot(name)
   console.log(JSON.stringify({ mode, shot, backend: await ev(`return document.querySelector('canvas').dataset.backend`) }, null, 2))
@@ -169,3 +192,5 @@ console.log(JSON.stringify(report, null, 2))
 cdp.close()
 const failed = results.some((r) => r.failures > 0) || sensFailures === 0
 if (failed) process.exitCode = 1
+
+

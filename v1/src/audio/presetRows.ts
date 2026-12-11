@@ -8,9 +8,10 @@ import { DEFAULT_ROW_ANALYSIS } from '../canvas/lib/analysis'
 import { makePresetRow, type PresetRow } from '../canvas/lib/preset-row'
 
 const REACT = {
-  shapeScale: { band: [20, 20000] as [number, number], response: 0.2, range: [1, 0.55] as [number, number], force: 0.75, curve: 'linear' as const },
-  goop: { band: [20, 500] as [number, number], response: 0.2, range: [1, 0.55] as [number, number], force: 0.75, curve: 'linear' as const },
-  cellSize: { band: [40, 250] as [number, number], response: 0.2, range: [1, 0.55] as [number, number], force: 0.75, curve: 'linear' as const },
+  // T202: the range is the modulation window [from, from + depth]; from is the parameter's base.
+  shapeScale: { band: [20, 20000] as [number, number], response: 0.2, range: [1, 0.7] as [number, number], force: 0.75, curve: 'linear' as const },
+  goop: { band: [20, 500] as [number, number], response: 0.2, range: [0.35, 0.65] as [number, number], force: 0.75, curve: 'linear' as const },
+  cellSize: { band: [40, 250] as [number, number], response: 0.2, range: [1, 0.72] as [number, number], force: 0.75, curve: 'linear' as const },
 }
 
 export function defaultPresetRows(): PresetRow[] {

@@ -15,6 +15,12 @@ export type CellGroup = {
 
 export const cellKey = (cell: CellCoord): string => `${cell.x}:${cell.y}`
 
+/** T191: two cell sets collide when they share at least one cell. One owner per (parameter, cell). */
+export const overlapsCells = (a: readonly CellCoord[], b: readonly CellCoord[]): boolean => {
+  const keys = new Set(a.map(cellKey))
+  return b.some((cell) => keys.has(cellKey(cell)))
+}
+
 /** T170: optional coordinate -> layer name registry, so presets can show the user's cell names. */
 export type CellNames = Readonly<Record<string, string>>
 
@@ -81,6 +87,16 @@ export const remapGroup = (group: CellGroup, from: { cols: number; rows: number 
   return { ...group, cells }
 }
 
-/** The label of the other group that already owns this branch/leaf, if any. */
-export const groupOwner = (groups: readonly CellGroup[], activeId: string, branchId: string, leafId: string): CellGroup | null =>
-  groups.find((group) => group.id !== activeId && group.branchId === branchId && group.leafId === leafId) ?? null
+/** The label of the other group that already owns this branch/leaf, if any. T191: a parameter can
+ *  be reused by another group as long as the two groups share no cell. */
+export const groupOwner = (
+  groups: readonly CellGroup[],
+  activeId: string,
+  branchId: string,
+  leafId: string,
+  activeCells?: readonly CellCoord[],
+): CellGroup | null => {
+  const same = groups.filter((group) => group.id !== activeId && group.branchId === branchId && group.leafId === leafId)
+  if (!activeCells) return same[0] ?? null
+  return same.find((group) => overlapsCells(group.cells, activeCells)) ?? null
+}

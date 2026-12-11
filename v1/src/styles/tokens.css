@@ -13,6 +13,9 @@
   --muted-fg: #a3a3a3;
   --fg: #fafafa;
   --primary: #fafafa;
+  /* the slider: light knob on a dark track */
+  --slider-thumb: #fafafa;
+  --slider-track: rgba(255, 255, 255, 0.15);
   --primary-fg: #171717;
   --secondary-fg: #fafafa;
   --accent: #262626;
@@ -63,6 +66,9 @@
   --muted-fg: #525252;
   --fg: #0a0a0a;
   --primary: #171717;
+  /* the slider: light grey knob (not black) and a track darker than the page */
+  --slider-thumb: #a8a8a8;
+  --slider-track: #dedede;
   --primary-fg: #fafafa;
   --secondary-fg: #171717;
   --accent: #f5f5f5;

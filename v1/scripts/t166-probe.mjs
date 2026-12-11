@@ -52,27 +52,43 @@ idle === '0px' && hovered !== '0px'
 await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 640, y: 80 })
 await sleep(200)
 
-// 2. draw two cells, ctrl+click enters cell mode with the 4-step toolbar
+// 2. draw two cells, ctrl+click enters cell mode: the lateral bar appears, the toolbar stays
 await setBrush1()
 await press(0, 0)
 await press(1, 0)
 await press(0, 0, { ctrl: true })
 await sleep(400)
-const locked = await run(`return [...document.querySelectorAll('.toolbar--locked .toolbar__btn')].map((b) => b.getAttribute('aria-label'))`)
-JSON.stringify(locked) === JSON.stringify(['Cancel cell selection', 'Select cells', 'Draw or erase cells', 'Confirm cell edits'])
-  ? ok('cell mode toolbar is the 4-step column', locked.join(' · '))
-  : fail('cell mode toolbar', JSON.stringify(locked))
+const bar = await run(`return {
+  present: !!document.querySelector('.cell-bar'),
+  title: document.querySelector('.cell-bar .panel__title')?.textContent ?? null,
+  count: document.querySelector('.cell-bar .badge')?.textContent ?? null,
+  chips: [...document.querySelectorAll('.cell-bar .cell-chip')].map((c) => c.textContent),
+  tools: [...document.querySelectorAll('.cell-bar .seg__item')].map((b) => b.textContent.trim()),
+  actions: [...document.querySelectorAll('.cell-bar button')].map((b) => b.textContent.trim()).filter(Boolean),
+  locked: !!document.querySelector('.toolbar--locked'),
+}`)
+bar.present && !bar.locked && bar.title === 'Cell edits' && bar.count === '1' && bar.chips.length === 1
+  && bar.tools.join(',') === 'Select,Cells' && bar.actions.includes('Confirm edits') && bar.actions.includes('Cancel')
+  ? ok('cell mode is the inspector bar and the toolbar does not change', JSON.stringify({ count: bar.count, chips: bar.chips, tools: bar.tools }))
+  : fail('cell mode bar', JSON.stringify(bar))
 
 // 3. select tool: every press toggles a cell in the cluster (T190)
+const chips = () => run(`return [...document.querySelectorAll('.cell-bar .cell-chip')].map((c) => c.textContent)`)
 await press(1, 0)
-const added = await run(`return document.querySelector('.panel')?.innerText.includes('2 cells') ?? false`)
+const added = (await chips()).length === 2
+const firstChips = await chips()
 await press(1, 0)
-const removed = await run(`return document.querySelector('.panel')?.innerText.includes('2 cells') ?? false`)
-added && !removed ? ok('select tool: a press adds, a second press removes') : fail('select semantics', JSON.stringify({ added, removed }))
+const gone = (await chips()).length === 1
+const secondChips = await chips()
+added && gone ? ok('select tool: a press adds, a second press removes') : fail('select semantics', JSON.stringify({ added, gone, firstChips, secondChips }))
 
 // 3b. cells tool flips a cell on every click (toggle, whatever its state) and touches one quadrant
+const clickSeg = async (label) => {
+  await run(`const b=[...document.querySelectorAll('.cell-bar .seg__item')].find((x)=>x.textContent.trim()==='${label}');if(!b)throw new Error('no ${label}');b.click();return 1`)
+  await sleep(250)
+}
 const filled = async () => (await run(`const d=window.__shapeFieldDebug;return d?d.cells.map(c=>c.x+','+c.y):[]`)) ?? []
-await clickTool('Draw or erase cells')
+await clickSeg('Cells')
 const beforeList = await filled()
 const before = beforeList.includes('2,0')
 await press(2, 0)
@@ -80,7 +96,7 @@ const afterList = await filled()
 const after1 = afterList.includes('2,0')
 await press(2, 0)
 const after2 = (await filled()).includes('2,0')
-await clickTool('Select cells')
+await clickSeg('Select')
 after1 !== before && after2 === before && Math.abs(afterList.length - beforeList.length) === 1
   ? ok('cells tool toggles one quadrant: each click flips one cell', `${before} -> ${after1} -> ${after2}`)
   : fail('cells tool', JSON.stringify({ before, after1, after2, n: [beforeList.length, afterList.length] }))
@@ -117,10 +133,10 @@ await sleep(500)
 const focused = await run(`return { active: !!document.querySelector('.layers .tree-row--cell.tree-row--active'), label: document.querySelector('.panel')?.innerText.includes('Lead') ?? false }`)
 focused.active && focused.label ? ok('clicking a layer cell selects it in the panel') : fail('layer select', JSON.stringify(focused))
 
-// 6. confirm from the toolbar ends the mode
-await clickTool('Confirm cell edits')
+// 6. confirm from the lateral bar ends the mode
+await run(`const b=[...document.querySelectorAll('.cell-bar button')].find((x)=>x.textContent.trim()==='Confirm edits');if(!b)throw new Error('no confirm');b.click();return 1`)
 await sleep(500)
-const after = await run(`return { locked: !!document.querySelector('.toolbar--locked'), element: !!document.querySelector('section[aria-label="Element"]') }`)
-!after.locked && after.element ? ok('confirm from the toolbar leaves cell mode') : fail('confirm', JSON.stringify(after))
+const after = await run(`return { bar: !!document.querySelector('.cell-bar'), element: !!document.querySelector('section[aria-label="Element"]') }`)
+!after.bar && after.element ? ok('confirm from the bar leaves cell mode') : fail('confirm', JSON.stringify(after))
 
 cdp.close()

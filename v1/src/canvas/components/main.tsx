@@ -14,21 +14,25 @@ import {
   DEFAULT_GLOBAL, glide, radiusCells, rateFromSpeed, responseTau,
   type AudioEngine, type CellAudioDebug, type CellCoord,
 } from '../lib/audio'
-import { DANCING_DEFAULTS, dancingOf, modulateDancing } from '../lib/modulation'
+import { DANCING_DEFAULTS, dancingOf, modulateDancing, type DancingParams } from '../lib/modulation'
 import { gridMetrics } from '../lib/grid-map'
 import { ELEMENT_IDENTITY, resolveElementTransform, type ElementTransform } from '../lib/element-transform'
-import { forwardInkPoint, inkAnchor, inkBBox, inverseInkCentre, panRangeFor, scaleCapFor, scatterInk, type ElementRange, type ScatteredCell, type ScatterTransform } from '../lib/element-resample'
-import { relaxValue, stepDisplayFade, type FadeEntry } from '../lib/element-anim'
+import type { CornerValues } from '../lib/corner-radius.ts'
+import { panRangeFor, scatterInk, type ElementRange, type ScatteredCell, type ScatterTransform } from '../lib/element-resample'
+import { placeRolledCell, projectMotion, touchesWindow, type MotionView } from '../lib/cell-space'
+import { mooreRotate, mooreScale, mooreScaleCap } from '../lib/moore'
+import { rollCells, type RollCell } from '../lib/cell-roll'
+import { ANIMATION_PRESETS, DEFAULT_ANIMATION, easeAt, relaxValue, stepPresetFade, type PresetFadeEntry } from '../lib/element-anim'
 import { createKineticMap, emptyField, groupCenter, groupRadius, kineticPoint, updateKineticMap, type KineticField, type KineticMap } from '../lib/kinetic'
 import { hitTestPackedField } from '../lib/field-hit-test'
 import { contoursToSvg, marchingSquares } from '../lib/marching-squares'
 import { METABALL_PRESETS, metaballCellOverride, metaballStyleForGlyph } from '../lib/metaball-presets'
 import { moveGrid } from '../lib/cell-move'
 import { brushCells } from '../lib/brush-cells'
-import { createPackedCellFrames, packCellFrames, resolveCellFrames, type CellOverride, type EffectiveCell, type GlobalCellDefaults } from '../lib/cell-field'
-import { cellAudioByIdentity } from '../lib/cell-audio'
+import { cellMotionOf, createPackedCellFrames, packCellFrames, resolveCellFrames, type CellOverride, type EffectiveCell, type GlobalCellDefaults } from '../lib/cell-field'
+import { canonicalCellAudio, cellAudioByIdentity } from '../lib/cell-audio'
 import { createCellIdentity, moveGridWithIdentity, syncCellIdentities } from '../lib/cell-identity'
-import { compilePresetRows, createPresetRuntime, type RuntimeFrame } from '../lib/preset-runtime'
+import { compilePresetRows, createPresetRuntime, type CellModulation, type RuntimeFrame } from '../lib/preset-runtime'
 import { EMPTY_ANALYSIS } from '../lib/analysis'
 import type { PresetRow } from '../lib/preset-row'
 
@@ -40,10 +44,16 @@ export type FieldDebugSnapshot = {
   cells: ReturnType<typeof resolveCellFrames>
   /** T182: the quadrant under the pointer, null outside the grid (hover behaviour checks) */
   hover?: { x: number; y: number } | null
+  /** T215: the display-space block the hover marker draws (source cells mapped through the element) */
+  hoverBlock?: { minX: number; minY: number; maxX: number; maxY: number }
+  /** T193: cells highlighted by hover or by a pinned query (layers / preset rows) */
+  focus?: { x: number; y: number }[]
   /** T190: display cells carrying the selection/active marker (the A channel of the cell texture) */
   marks?: string[]
-  /** T161: the animated element transform and how many cells are mid-crossfade */
-  animation?: { scale: number; rotation: number; offsetX: number; offsetY: number; fading: number }
+  /** S2/spec 144: every live id with its origin, display cell and scene presence */
+  registry?: CellIdentityEntry[]
+  /** T161: the animated element transform and how many cells are mid-crossfade; S7 preset id */
+  animation?: { scale: number; rotation: number; offsetX: number; offsetY: number; fading: number; preset?: string }
   settings: {
     outsideFill: number; wrapX: boolean; wrapY: boolean; goopDecay: number
     diagonalGoop: boolean
@@ -52,8 +62,12 @@ export type FieldDebugSnapshot = {
 
 export type GridSnapshot = { cols: number; rows: number; values: number[] }
 
-/** T168: a live cell: its stable id and where it sits in the grid. */
-export type CellIdentityEntry = { id: number; x: number; y: number }
+/**
+ * T168: a live cell: its stable id, its origin in the window and (S2/spec 144) the display cell
+ * its ink actually occupies. `scene` is false when the ink sits in the apron: the id is still
+ * alive (its overrides are kept) but the layers hide it.
+ */
+export type CellIdentityEntry = { id: number; x: number; y: number; displayX?: number; displayY?: number; scene?: boolean }
 
 export type GridOps = {
   fill: (v: 0 | 1) => void
@@ -72,8 +86,14 @@ type Props = {
   gridlines?: boolean; gridWidth?: number; border?: boolean; borderWidth?: number; lineFollowsInk?: boolean; lineColor?: string; lineOpacity?: number; gridOverInk?: boolean
   /** per-cell base (audio composes over it, never writes it): size 0..1.6, rotation degrees, opacity 0..1 */
   cellSize?: number; cellRotation?: number; cellOpacity?: number
+  /** T200: per-corner factors of the cell roundness (TL TR BR BL, 1 = the shared radius) */
+  cornerFactors?: CornerValues
+  /** T205: base trims of the dancing effect (scatter, speed) edited from the calibration menu */
+  dancing?: Partial<DancingParams> | null
   /** T152: element-layer base, separate from the per-cell bases above */
   elementOffsetX?: number; elementOffsetY?: number; elementRotation?: number; elementScale?: number; elementOpacity?: number
+  /** S7: animation preset id (element-anim.ts) shared by manual edits and reactivity */
+  animationPreset?: string
   circles?: boolean; circleStroke?: number; circleScale?: number; circleFill?: number; circleFillColor?: string; circleInFilled?: boolean
   look?: Look; inkColor?: string; paperColor?: string; invert?: boolean; grain?: number; grainScale?: number; grainFine?: number; inkGrain?: number; grainAnimate?: boolean
   effect?: 'none' | 'shadow' | 'glow'; effectColor?: string; effectOpacity?: number; effectSize?: number; shadowX?: number; shadowY?: number
@@ -133,7 +153,9 @@ const DEFAULTS: RenderProps = {
   cornerRadius: 0.5, innerCorners: true, innerRadius: 1, padding: 0, breathe: 0, breatheRate: 0.25, cycle: false, cyclePeriod: 4, cycleStagger: 0.5,
   gridlines: true, gridWidth: 1.2, border: false, borderWidth: 1.6, lineFollowsInk: true, lineColor: '#2c2c2c', lineOpacity: 0.9, gridOverInk: false,
   cellSize: 1, cellRotation: 0, cellOpacity: 1,
-  elementOffsetX: 0, elementOffsetY: 0, elementRotation: 0, elementScale: 1, elementOpacity: 1,
+  cornerFactors: [1, 1, 1, 1],
+  dancing: null,
+  elementOffsetX: 0, elementOffsetY: 0, elementRotation: 0, elementScale: 1, elementOpacity: 1, animationPreset: 'smooth',
   circles: true, circleStroke: 1.8, circleScale: 1, circleFill: 0, circleFillColor: '#ffffff', circleInFilled: false,
   look: 'custom', inkColor: '#202020', paperColor: '#e8e5e8', invert: false, grain: 0.35, grainScale: 1.5, grainFine: 0.15, inkGrain: 0.08, grainAnimate: false,
   effect: 'none', effectColor: '#000000', effectOpacity: 0.5, effectSize: 24, shadowX: 6, shadowY: -6,
@@ -159,9 +181,9 @@ const TONES: Record<string, THREE.ToneMapping> = { neutral: THREE.NeutralToneMap
 const D = Math.PI / 180
 const N = GRID_MAX
 const EMPTY_CELL_OVERRIDES: ReadonlyMap<number, CellOverride> = new Map()
-// T161 animation layer: time constants (seconds) of the transform glide and of the cell crossfade.
+// T161 animation layer: time constant (seconds) of the transform glide. The cell crossfade is
+// driven by the S7 easing preset (element-anim.ts) instead of a fixed exponential.
 const ELEMENT_GLIDE_TAU = 0.08
-const ELEMENT_FADE_TAU = 0.06
 
 export default function Quoin(raw: Props) {
   const props = { ...DEFAULTS, ...raw }
@@ -215,6 +237,13 @@ export default function Quoin(raw: Props) {
     const pendAt = new Float32Array(N * N).fill(-1), pendVal = new Float32Array(N * N)
     const scratch = new Float32Array(N * N)
     const identity = createCellIdentity(N)
+    // 222/spec 144: the data-space roll. `apron` holds the cells outside the window in extended
+    // coordinates; `appliedWholeX/Y` is the whole-cell offset already committed to the data (the
+    // shader pan only carries the fraction between two steps).
+    let apron = new Map<string, RollCell>()
+    let appliedWholeX = 0, appliedWholeY = 0
+    // home-space range/cap measured at offset 0 (see the frame loop)
+    let homeMetrics: { cap: number; x: [number, number]; y: [number, number] } | null = null
     let lastIdentitySelection = ''
     const data = new Uint8Array(N * N * 4)
     const tex = new THREE.DataTexture(data, N, N, THREE.RGBAFormat, THREE.UnsignedByteType)
@@ -275,14 +304,11 @@ export default function Quoin(raw: Props) {
     const goal = new THREE.Color(), goalOffset = new THREE.Vector2(), goalShadow = new THREE.Vector2()
     const ease = (u: { value: number }, to: number, k: number) => { u.value += (to - u.value) * k }
     const idx = (x: number, y: number) => y * N + x            // texel index, y from the bottom
-    const pruneCellOverrides = () => {
-      const alive: CellIdentityEntry[] = []
-      for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
-        const id = identity.ids[idx(x, y)]
-        if (id > 0) alive.push({ id, x, y })
-      }
-      live.current.onPruneCellOverrides?.(alive)
-    }
+    // S2/spec 144: last registry published and when it was last rebuilt (10 Hz is plenty for the
+    // layers; the key dedupes, so React only hears about a real change).
+    let lastRegistryKey = ''
+    let lastRegistryAt = 0
+    let registryCells: CellIdentityEntry[] = []
 
     let cols = 5, rows = 5, userDirty = false, current: string = props.glyph, cycleIdx = 0, cycleT = 0
     let seenGlyph = '', seenSeed = NaN, seenDensity = NaN, seenScale: boolean | null = null
@@ -301,16 +327,19 @@ export default function Quoin(raw: Props) {
     // The transform the user actually saw this frame; the pointer uses it so painting/selection maps
     // back through the same element transform. It is the previous frame by design, like the kinetic map.
     let elementState: ElementTransform = { ...ELEMENT_IDENTITY }
+    // S3: the cell movement of the previous frame (the pointer, like elementState, reads the frame
+    // the user actually saw). Filled after the runtime step.
+    let frameCells: Record<string, CellModulation> = {}
     // T157: the element works on displayed cells (the scatter is baked into the packed textures).
     // The pointer edits the SOURCE cell: this map (display index -> source index, -1 = empty) and
     // the anchor are one frame stale, exactly like elementState and the packed arrays.
-    let elementAnchorState = { x: 0, y: 0 }
+
     let sourceMap = new Int32Array(0)
     let displayTexel = new Uint8Array(0)
     // T161: animation layer. `elementSmooth` glides the element transform; `displayFade` keeps the
     // displayed cells with their fade so a re-landed cell crossfades instead of popping.
     let elementSmooth = { offsetX: 0, offsetY: 0, rotation: 0, scale: 1, opacity: 1 }
-    let displayFade = new Map<number, FadeEntry<ScatteredCell<EffectiveCell>>>()
+    let displayFade = new Map<number, PresetFadeEntry<ScatteredCell<EffectiveCell>>>()
     let lastElementRangeKey = ''
     let lastLayoutKey = ''
     let elementWrap = { x: false, y: false }
@@ -330,6 +359,35 @@ export default function Quoin(raw: Props) {
         else { target[i] = v; pendAt[i] = -1 }
       }
     }
+    // 222/spec 144: relocate the ink by whole grid steps over the 3x3 extended lattice. Cells that
+    // leave the window are kept in the apron with their identity, target and fill; cells that come
+    // back re-enter the window. The window is the write authority (a painted cell wins a collision).
+    const commitRoll = (dx: number, dy: number) => {
+      if (!dx && !dy) return
+      const cells: RollCell[] = []
+      for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+        const i = idx(x, y)
+        const id = identity.ids[i], t = target[i], f = fill[i]
+        if (id > 0 || t > 0.001 || f > 0.001) cells.push({ id, x, y, target: t, fill: f })
+      }
+      for (const cell of apron.values()) cells.push(cell)
+      const rolled = rollCells(cells, dx, dy, cols, rows)
+      target.fill(0); fill.fill(0); identity.ids.fill(0)
+      for (const cell of rolled.window) {
+        const i = idx(cell.x, cell.y)
+        target[i] = cell.target; fill[i] = cell.fill; identity.ids[i] = cell.id
+      }
+      apron = new Map(rolled.apron.map((cell) => [`${cell.x}:${cell.y}`, cell]))
+      pendAt.fill(-1); pendVal.fill(0); hov.fill(0); flash.fill(0)
+      userDirty = true; tex.needsUpdate = true
+    }
+    // Back to the default frame (grid resize, glyph change): undo the committed offset first.
+    const resetRoll = () => {
+      if (appliedWholeX || appliedWholeY) commitRoll(-appliedWholeX, -appliedWholeY)
+      apron.clear()
+      appliedWholeX = 0; appliedWholeY = 0
+      homeMetrics = null
+    }
     // T44: the size modulation warps the grid through the kinetic map. The pointer must follow the same
     // warp or the click selects a cell next to the one under the cursor. The field is the previous
     // frame's, i.e. the frame the user actually saw; it is refreshed at the end of every frame.
@@ -343,14 +401,12 @@ export default function Quoin(raw: Props) {
         if (gx < 0 || gy < 0 || gx >= cols || gy >= rows) return { x: dx, y: dy }
         const v = sourceMap[gy * cols + gx]
         if (v >= 0) return { x: v % cols, y: Math.floor(v / cols) }
-        // empty display cell: the base cell that would display here (inverse of the scatter)
-        const src = inverseInkCentre(gx + 0.5, gy + 0.5, {
-          anchorX: elementAnchorState.x, anchorY: elementAnchorState.y,
-          scale: elementState.scale, rotation: elementState.rotation,
-        })
+        // empty display cell: the ring resamples are a permutation (rotation) or many-to-one
+        // (scale reduction), so the honest answer is the cell under the pointer - a new cell is
+        // created where the user paints.
         return {
-          x: Math.min(cols - 1, Math.max(0, Math.floor(src.x))),
-          y: Math.min(rows - 1, Math.max(0, Math.floor(src.y))),
+          x: Math.min(cols - 1, Math.max(0, Math.floor(gx))),
+          y: Math.min(rows - 1, Math.max(0, Math.floor(gy))),
         }
       }
       const fallback = displayToSource(point.x, point.y)
@@ -596,15 +652,15 @@ export default function Quoin(raw: Props) {
         // grid size and presets (edge-triggered so a drawing survives until the next change)
         const nc = Math.min(N, Math.max(2, Math.round(p.columns))), nr = Math.min(N, Math.max(2, Math.round(p.rows)))
         let reapply = false
-        if (nc !== cols || nr !== rows) { cols = nc; rows = nr; reapply = !userDirty }
+        if (nc !== cols || nr !== rows) { resetRoll(); cols = nc; rows = nr; reapply = !userDirty }
         if (p.presetScale !== seenScale) { seenScale = p.presetScale; reapply = reapply || (seenGlyph !== '' && !userDirty) }
         if (p.glyph !== seenGlyph) { seenGlyph = p.glyph; current = p.glyph; userDirty = false; reapply = true }
         if (p.seed !== seenSeed || p.randomDensity !== seenDensity) { seenSeed = p.seed; seenDensity = p.randomDensity; if (current === 'random' && !userDirty) reapply = true }
         if (p.cycle && !still) {
           cycleT += dt * p.speed
-          if (cycleT >= p.cyclePeriod) { cycleT = 0; cycleIdx = (cycleIdx + 1) % CYCLE.length; current = CYCLE[cycleIdx]; userDirty = false; applyGlyph(current, p.cycleStagger * p.cyclePeriod * 0.5) }
+          if (cycleT >= p.cyclePeriod) { cycleT = 0; resetRoll(); cycleIdx = (cycleIdx + 1) % CYCLE.length; current = CYCLE[cycleIdx]; userDirty = false; applyGlyph(current, p.cycleStagger * p.cyclePeriod * 0.5) }
         }
-        if (reapply) applyGlyph(current, 0)
+        if (reapply) { resetRoll(); applyGlyph(current, 0) }
         if (p.gridSeed && p.gridSeed !== seenGridSeed) {
           seenGridSeed = p.gridSeed
           const seed = p.gridSeed
@@ -623,6 +679,9 @@ export default function Quoin(raw: Props) {
         // T162: one-shot grid actions from the inspector, applied here where the arrays live.
         if (p.gridAction && p.gridAction.id !== lastGridAction) {
           lastGridAction = p.gridAction.id
+          // 222: Clear is the whole canvas, apron included; Fill/Invert only touch the visible
+          // window (they are drawing tools). The element offset is left where it is.
+          if (p.gridAction.action === 'clear') apron.clear()
           for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
             const i = idx(x, y)
             const next = p.gridAction.action === 'fill' ? 1 : p.gridAction.action === 'clear' ? 0 : target[i] > 0.5 ? 0 : 1
@@ -668,22 +727,44 @@ export default function Quoin(raw: Props) {
         const pointerPoint = pointToCell(pt.x, pt.y)
         const cx = pointerPoint.x, cy = pointerPoint.y
         const inGrid = pt.inside && cx >= 0 && cy >= 0 && cx < cols && cy < rows
-        const hoverCell = pointerCell(cx, cy)
-        const hx = hoverCell.x, hy = hoverCell.y
-        const hoverKey = inGrid ? `${hx}:${hy}` : ''
+        // T215: the hover reference follows the DISPLAY cell the shader draws; editing still targets
+        // the source identity (pointerCell). Same pipeline as the packed field: scatter -> wrap -> kinetic.
+        // S3/spec 144: the movement a cell carries, from the same sources the field packs
+        // (Inspector base override + audio row). One projection for hover, marker and registry.
+        const motionAt = (x: number, y: number): MotionView => {
+          const id = identity.ids[idx(x, y)]
+          const base = id > 0 ? raw.cellOverrides?.get(id) : undefined
+          const mod = frameCells[`${x}:${y}`]
+          return cellMotionOf(base, mod ? canonicalCellAudio(mod) : undefined)
+        }
+        const toDisplay = (x: number, y: number): { x: number; y: number } => {
+          const fwd = mooreForward(x, y)
+          const view = projectMotion(fwd, motionAt(x, y), { x: elementState.offsetX, y: elementState.offsetY }, elementWrap, cols, rows)
+          return kineticPoint(view.x, view.y, cols, rows, kinetic, U.grainAmt.value, kineticMap)
+        }
+        const viewPoint = kineticPoint(cx, cy, cols, rows, kinetic, U.grainAmt.value, kineticMap)
+        const vx = Math.floor(viewPoint.x), vy = Math.floor(viewPoint.y)
+        const hoverKey = inGrid ? `${vx}:${vy}` : ''
         if (hoverKey !== lastHover.current) {
           lastHover.current = hoverKey
-          live.current.onHoverCell?.(inGrid ? { x: hx, y: hy } : null)
+          live.current.onHoverCell?.(inGrid ? { x: vx, y: vy } : null)
         }
         // T183: the pointer quadrant is drawn analytically in the shader, so an empty cell
         // (no packed texel) hovers exactly like a filled one.
         // T184/T186/T187: the marker is the brush block - a 2D square, concentric on the origin,
         // the pointer side carrying the extra cell on even sides. Its bounding box goes to the shader.
-        const hoverBrush = brushCells({ x: hx, y: hy, fx: cx - Math.floor(cx), fy: cy - Math.floor(cy), size: brush, cols, rows })
-        const brushXs = hoverBrush.length ? hoverBrush.map((c) => c.x) : [hx]
-        const brushYs = hoverBrush.length ? hoverBrush.map((c) => c.y) : [hy]
-        U.hoverMin.value.set(Math.min(...brushXs), Math.min(...brushYs))
-        U.hoverMax.value.set(Math.max(...brushXs), Math.max(...brushYs))
+        const hoverCell = pointerCell(cx, cy)
+        const hoverBrush = brushCells({ x: hoverCell.x, y: hoverCell.y, fx: cx - Math.floor(cx), fy: cy - Math.floor(cy), size: brush, cols, rows })
+        // T215: a single cell is exactly the display quadrant under the pointer; a larger block
+        // previews the SOURCE cells a press writes, mapped to their display position (bbox).
+        const shown = brush > 1
+          ? (hoverBrush.length ? hoverBrush : [hoverCell]).map((c) => toDisplay(c.x, c.y))
+          : [viewPoint]
+        const brushXs = shown.map((c) => Math.floor(c.x))
+        const brushYs = shown.map((c) => Math.floor(c.y))
+        const hoverBox = { minX: Math.min(...brushXs), minY: Math.min(...brushYs), maxX: Math.max(...brushXs), maxY: Math.max(...brushYs) }
+        U.hoverMin.value.set(hoverBox.minX, hoverBox.minY)
+        U.hoverMax.value.set(hoverBox.maxX, hoverBox.maxY)
         U.hoverOn.value = inGrid ? 1 : 0
         // every press since the last frame (even ones already released): decide the action from the cell
         // under the press itself, paint it, then continue from there to wherever the pointer is now
@@ -780,7 +861,6 @@ export default function Quoin(raw: Props) {
           flash[i] = fl
         }
         const identityChanged = syncCellIdentities(identity, target, fill, cols, rows)
-        if (identityChanged) pruneCellOverrides()
         const identityCells = raw.identitySelectedCells ?? raw.selectedCells ?? selectedRef.current
         const identityIds = identityCells.map((c) => c.x >= 0 && c.y >= 0 && c.x < cols && c.y < rows ? identity.ids[idx(c.x, c.y)] : 0)
         const identityKey = identityCells.map((c) => `${c.x}:${c.y}`).join(',') + '|' + identityIds.join(',')
@@ -796,12 +876,21 @@ export default function Quoin(raw: Props) {
           const i = idx(x, y), id = identity.ids[i]
           if (id > 0 && fill[i] > 0.001) elementInkSeeds.push({ id, x, y, fill: fill[i] })
         }
-        const elementAnchor = inkAnchor(elementInkSeeds, cols, rows)
-        const elementBox = inkBBox(elementInkSeeds)
-        const elementScaleCap = elementBox ? scaleCapFor(elementAnchor, elementBox, cols, rows) : 1
-        // T158: the pan ranges follow the shape's own exit; pushed to the panel only on change
-        const panRangeX = panRangeFor(elementInkSeeds, 'x', cols, rows)
-        const panRangeY = panRangeFor(elementInkSeeds, 'y', cols, rows)
+        // S4: the growth cap follows the Moore rings (outermost ink ring vs the grid border).
+        // T158: the pan ranges follow the shape's own exit; pushed to the panel only on change.
+        // 222: the ink physically leaves the window now, so its bbox would collapse while it exits
+        // and the range would chase it. The home metrics are measured at offset 0 and frozen while
+        // the shape is rolled away.
+        if (appliedWholeX === 0 && appliedWholeY === 0) {
+          homeMetrics = {
+            cap: mooreScaleCap(elementInkSeeds, cols, rows),
+            x: panRangeFor(elementInkSeeds, 'x', cols, rows),
+            y: panRangeFor(elementInkSeeds, 'y', cols, rows),
+          }
+        }
+        const elementScaleCap = homeMetrics?.cap ?? mooreScaleCap(elementInkSeeds, cols, rows)
+        const panRangeX = homeMetrics?.x ?? panRangeFor(elementInkSeeds, 'x', cols, rows)
+        const panRangeY = homeMetrics?.y ?? panRangeFor(elementInkSeeds, 'y', cols, rows)
         const elementRangeKey = `${panRangeX[0]},${panRangeX[1]}|${panRangeY[0]},${panRangeY[1]}|${elementScaleCap.toFixed(4)}`
         if (elementRangeKey !== lastElementRangeKey) {
           lastElementRangeKey = elementRangeKey
@@ -840,8 +929,7 @@ export default function Quoin(raw: Props) {
           grid: { cols, rows, filledCells },
           baseDancingScope: DANCING_DEFAULTS.scope,
         })
-        // T160: the active set is kept for the display-space texture composition below.
-        const activeKeys = new Set(Object.entries(runtimeFrame.cells).filter(([, c]) => c.active).map(([key]) => key))
+        frameCells = runtimeFrame.cells
         const modulations: CellAudioDebug['modulations'] = runtimeFrame.modulations.map((m) => ({ ...m }))
         const conflicts = runtimeFrame.conflicts
         // T157: the element frame resolves before the ring, so the selection follows the scatter.
@@ -854,6 +942,11 @@ export default function Quoin(raw: Props) {
           scale: p.elementScale ?? 1,
           opacity: p.elementOpacity ?? 1,
         }, elementDelta)
+        // T208: a range modulation pins the element value (rotation degrees, scale ratio, opacity 0..1)
+        const absoluteElement = runtimeFrame.elementAbsolute ?? {}
+        if (absoluteElement['element.rotation'] !== undefined) elementResolved.rotation = absoluteElement['element.rotation']
+        if (absoluteElement['element.scale'] !== undefined) elementResolved.scale = absoluteElement['element.scale']
+        if (absoluteElement['element.opacity'] !== undefined) elementResolved.opacity = absoluteElement['element.opacity']
         elementResolved.scale = Math.min(elementResolved.scale, elementScaleCap)
         // T158: outside the loop wrap the pan lives inside the shape's own exit range
         const wrapsNext = { x: (elementDelta.wrapX ?? 0) > 0.5, y: (elementDelta.wrapY ?? 0) > 0.5 }
@@ -862,7 +955,10 @@ export default function Quoin(raw: Props) {
         // T161: one animation layer over the element transform. The resolved values glide toward
         // their target with a short exponential (knob jumps, stepped loop rows and audio steps stop
         // snapping); a wrapping axis glides the short way around. At rest the value lands exactly.
-        const kAnim = 1 - Math.exp(-Math.min(real, 0.1) / ELEMENT_GLIDE_TAU)
+        const animPreset = ANIMATION_PRESETS.find((preset) => preset.id === p.animationPreset) ?? DEFAULT_ANIMATION
+        // S7: the preset's enter easing shapes the glide (clamped: a spring may overshoot but the
+        // step factor must stay a contraction). Same layer for manual edits and audio.
+        const kAnim = Math.min(1, Math.max(0, easeAt(animPreset.enter, 1 - Math.exp(-Math.min(real, 0.1) / ELEMENT_GLIDE_TAU))))
         elementSmooth = {
           offsetX: relaxValue(elementSmooth.offsetX, elementResolved.offsetX, kAnim, wrapsNext.x ? cols : 0),
           offsetY: relaxValue(elementSmooth.offsetY, elementResolved.offsetY, kAnim, wrapsNext.y ? rows : 0),
@@ -870,24 +966,35 @@ export default function Quoin(raw: Props) {
           scale: relaxValue(elementSmooth.scale, elementResolved.scale, kAnim),
           opacity: elementResolved.opacity,
         }
+        // 222/spec 144: whole-cell movement relocates the ink (stop/pingpong); loop keeps the shader
+        // wrap. The pan carries only the fraction between two steps, so the visual position is
+        // exactly `whole + fraction` and the ink never sits half a cell off the lattice.
+        if (wrapsNext.x && appliedWholeX !== 0) { commitRoll(-appliedWholeX, 0); appliedWholeX = 0 }
+        if (wrapsNext.y && appliedWholeY !== 0) { commitRoll(0, -appliedWholeY); appliedWholeY = 0 }
+        const wholeX = Math.floor(elementSmooth.offsetX + 0.5)
+        const wholeY = Math.floor(elementSmooth.offsetY + 0.5)
+        if (!wrapsNext.x && wholeX !== appliedWholeX) { commitRoll(wholeX - appliedWholeX, 0); appliedWholeX = wholeX }
+        if (!wrapsNext.y && wholeY !== appliedWholeY) { commitRoll(0, wholeY - appliedWholeY); appliedWholeY = wholeY }
+        const panX = wrapsNext.x ? elementSmooth.offsetX : elementSmooth.offsetX - appliedWholeX
+        const panY = wrapsNext.y ? elementSmooth.offsetY : elementSmooth.offsetY - appliedWholeY
         // T190: source -> display index under the LIVE element transform. The scatter is baked into
         // the texture, the pan is a shader uniform, so the index the shader reads must include it
         // (wrapped like the pointer). Shared by the selection marker and the audio ring.
+        // S4/S5: the Moore forward of one cell, for the marker and the registry (the ring
+        // resamples are defined on sets, one cell is enough here).
+        const mooreForward = (x: number, y: number): { x: number; y: number } => {
+          const scaled = mooreScale([{ x, y, id: 0 }], elementSmooth.scale, cols, rows)[0] ?? { x, y }
+          return mooreRotate([scaled], elementSmooth.rotation, cols, rows)[0] ?? scaled
+        }
         const displayIndexOf = (sourceX: number, sourceY: number): { x: number; y: number } | null => {
-          const point = forwardInkPoint(sourceX, sourceY, {
-            anchorX: elementAnchor.x, anchorY: elementAnchor.y,
-            scale: elementSmooth.scale, rotation: elementSmooth.rotation,
-          })
-          let gx = point.x + elementSmooth.offsetX
-          let gy = point.y + elementSmooth.offsetY
-          if (wrapsNext.x) gx = ((gx % cols) + cols) % cols
-          if (wrapsNext.y) gy = ((gy % rows) + rows) % rows
-          const x = Math.floor(gx), y = Math.floor(gy)
+          const at = mooreForward(sourceX, sourceY)
+          const view = projectMotion(at, motionAt(sourceX, sourceY), { x: panX, y: panY }, wrapsNext, cols, rows)
+          const x = Math.floor(view.x), y = Math.floor(view.y)
           return x < 0 || y < 0 || x >= cols || y >= rows ? null : { x, y }
         }
         const ringCell = cellTarget ? displayIndexOf(cellTarget.x, cellTarget.y) : null        // Dancing owns four numeric parameters plus manual scope. Its base is the effect default; the
         // rows only contribute deltas. There is no second (legacy) modulation set to merge here.
-        const dancingBase = dancingOf(null)
+        const dancingBase = dancingOf(p.dancing ?? null)
         const dancing = modulateDancing(dancingBase, runtimeFrame.dancing)
         const danceOn = runtimeFrame.dancingEnabled || dancingBase.enabled
         const danceScope = runtimeFrame.dancingScope
@@ -936,6 +1043,8 @@ export default function Quoin(raw: Props) {
         let lineDelta = runtimeFrame.properties['grid.lineWidth']
         let goopDelta = runtimeFrame.properties['shape.goop']
         let goopProfileDelta = runtimeFrame.properties['shape.goopProfile']
+        // T208: a range modulation defines the value itself: it replaces base + delta when present.
+        const absolute = runtimeFrame.absolute ?? {}
         const cellOffX = 0
         const cellOffY = 0
         // HUD aggregate only: the real per-cell values travel in the runtime frame.
@@ -944,7 +1053,7 @@ export default function Quoin(raw: Props) {
         for (const cell of Object.values(runtimeFrame.cells)) cellRotDelta += cell.rotationDelta
         // T157: the element frame was resolved above; the scatter bakes scale/rotation into the
         // packed display cells and the shader only takes the pan. Never written into fill/target.
-        U.elementOffset.value.set(elementSmooth.offsetX, elementSmooth.offsetY)
+        U.elementOffset.value.set(panX, panY)
         U.elementOpacity.value = elementResolved.opacity
         U.elementGridOffset.value.set(elementDelta.gridOffsetX ?? 0, elementDelta.gridOffsetY ?? 0)
         const nextWrap = { x: (elementDelta.wrapX ?? 0) > 0.5, y: (elementDelta.wrapY ?? 0) > 0.5 }
@@ -1001,9 +1110,11 @@ export default function Quoin(raw: Props) {
         shapeRadiusDelta = Math.min(0.5, Math.max(-0.5, shapeRadiusDelta))
         shapeInnerDelta = Math.min(0.5, Math.max(-0.5, shapeInnerDelta))
         // shape SDF comes from the inspector (Controls -> Glyph); the modulation adds to it
-        U.goop.value = Math.max(0, Math.min(1, (p.goop ?? 0) + goopDelta))
+        const absGoop = absolute['shape.goop']
+        const absGoopProfile = absolute['shape.goopProfile']
+        U.goop.value = absGoop !== undefined ? Math.max(0, Math.min(1, absGoop)) : Math.max(0, Math.min(1, (p.goop ?? 0) + goopDelta))
         U.diagonalGoop.value = p.diagonalGoop ? 1 : 0
-        U.goopProfile.value = Math.max(0, Math.min(1, (p.goopProfile ?? 0.65) + goopProfileDelta))
+        U.goopProfile.value = absGoopProfile !== undefined ? Math.max(0, Math.min(1, absGoopProfile)) : Math.max(0, Math.min(1, (p.goopProfile ?? 0.65) + goopProfileDelta))
         const hasActiveCellMods = Object.values(runtimeFrame.cells).some((c) => c.active)
 
         const audioNow = performance.now()
@@ -1017,12 +1128,17 @@ export default function Quoin(raw: Props) {
         // (bf resta per eventuale moto futuro via kinetic/audioAmt, non qui.)
         const bf = 1 - p.breathe * (0.5 - 0.5 * Math.cos(tAt * p.breatheRate * Math.PI * 2))
         void bf
-        ease(U.cornerRadius, 0.5 * p.cornerRadius, k)
-        ease(U.innerRadius, p.innerCorners ? 0.5 * p.innerRadius : 0, k)
-        U.cornerRadius.value = Math.min(0.5, Math.max(0, U.cornerRadius.value - shapeRadiusDelta))
-        U.innerRadius.value = Math.min(0.5, Math.max(0, U.innerRadius.value - shapeInnerDelta))
-        ease(U.padding, p.padding, k)
-        U.padding.value = Math.min(0.3, Math.max(0, U.padding.value + shapePadDelta))
+        // T208: a range pins the value; without one the inspector base is eased and the delta
+        // composed on top, exactly as before. cornerRadius is halved for the shader unit.
+        const absRadius = absolute['shape.cornerRadius'] !== undefined ? absolute['shape.cornerRadius'] * 0.5 : undefined
+        const absInner = absolute['shape.innerRadius']
+        const absPad = absolute['shape.padding']
+        ease(U.cornerRadius, absRadius ?? 0.5 * p.cornerRadius, k)
+        ease(U.innerRadius, absInner ?? (p.innerCorners ? 0.5 * p.innerRadius : 0), k)
+        if (absRadius === undefined) U.cornerRadius.value = Math.min(0.5, Math.max(0, U.cornerRadius.value - shapeRadiusDelta))
+        if (absInner === undefined) U.innerRadius.value = Math.min(0.5, Math.max(0, U.innerRadius.value - shapeInnerDelta))
+        ease(U.padding, absPad ?? p.padding, k)
+        if (absPad === undefined) U.padding.value = Math.min(0.3, Math.max(0, U.padding.value + shapePadDelta))
         // T176: an empty cell has no packed primitive; the guide falls back to this base body.
         U.guideBase.value.set(
           Math.max(0.03, p.cellSize / 2 - Math.min(0.3, p.padding)),
@@ -1033,6 +1149,8 @@ export default function Quoin(raw: Props) {
         const globals: GlobalCellDefaults = {
           size: p.cellSize ?? 1,
           roundness: Math.min(1, Math.max(0, U.cornerRadius.value * 2)),
+          // T200: per-corner factors of the roundness (1 = the shared radius)
+          cornerFactors: p.cornerFactors ?? [1, 1, 1, 1],
           aspect: 0,
           rotation: p.cellRotation ?? 0,
           opacity: p.cellOpacity ?? 1,
@@ -1065,30 +1183,81 @@ export default function Quoin(raw: Props) {
           audio: audioByIdentity,
           cells: seeds,
         })
+        // S2/spec 144: the extended-domain registry. Every live id is reported with its origin and
+        // the display cell its ink actually occupies: the element scatter + pan, or the cell's own
+        // absolute offset on the axes a Cells row owns (AS-09 cancels the element pan there).
+        // `scene` false = the ink sits in the apron: the id stays alive, the layers hide it.
+        const registryNow = performance.now()
+        if (identityChanged || registryNow - lastRegistryAt > 100) {
+          lastRegistryAt = registryNow
+          const nextRegistry: CellIdentityEntry[] = []
+          for (const cell of effectiveCells) {
+            if (cell.id <= 0) continue
+            const point = mooreForward(cell.x, cell.y)
+            const shown = projectMotion(point, {
+              dx: cell.offsetX ?? 0, dy: cell.offsetY ?? 0,
+              maskX: !!cell.offsetMaskX, maskY: !!cell.offsetMaskY,
+              wrapX: !!cell.offsetWrapX, wrapY: !!cell.offsetWrapY,
+            }, { x: panX, y: panY }, wrapsNext, cols, rows)
+            nextRegistry.push({
+              id: cell.id, x: cell.x, y: cell.y,
+              displayX: Math.floor(shown.x), displayY: Math.floor(shown.y),
+              scene: touchesWindow(shown, cols, rows),
+            })
+          }
+          // 222: the cells rolled out of the window keep their id (and their overrides) in the
+          // registry; they are just not in scene until the roll brings them back.
+          for (const cell of apron.values()) {
+            if (cell.id <= 0) continue
+            nextRegistry.push({ id: cell.id, x: cell.x, y: cell.y, displayX: cell.x, displayY: cell.y, scene: false })
+          }
+          const key = nextRegistry.map((c) => `${c.id}:${c.displayX},${c.displayY}:${c.scene ? 1 : 0}`).join('|')
+          if (key !== lastRegistryKey) {
+            lastRegistryKey = key
+            registryCells = nextRegistry
+            live.current.onPruneCellOverrides?.(nextRegistry)
+          }
+        }
         // T157: the packed textures hold the DISPLAYED cells. The scatter maps every filled source
         // around the ink anchor; the fill/target/identity data is never rewritten. The pan (offset)
         // stays live in the shader; scale/rotation are baked here, capped at the grid border.
+        // S4/S5/spec 144: scale and rotation are Moore-ring resamples around the centre core.
+        // The scatter stays as the annotator of the source each cell carries (identity at 1/0).
         const elementTransform: ScatterTransform = {
-          anchorX: elementAnchor.x, anchorY: elementAnchor.y,
-          scale: elementSmooth.scale, rotation: elementSmooth.rotation,
+          anchorX: cols / 2, anchorY: rows / 2,
+          scale: 1, rotation: 0,
         }
-        const displayCells = scatterInk(effectiveCells, elementTransform, cols, rows)
+        const displayCells = mooreRotate(
+          mooreScale(scatterInk(effectiveCells, elementTransform, cols, rows), elementSmooth.scale, cols, rows),
+          elementSmooth.rotation, cols, rows,
+        )
         // T161: crossfade the displayed cells. A source that re-lands on another cell leaves its
         // old dot fading out while the new one fades in, so a scale/rotation step never pops. The
         // fade rides on the cell opacity; at rest every displayed cell is exactly 1 (no change).
-        const kFade = 1 - Math.exp(-Math.min(real, 0.1) / ELEMENT_FADE_TAU)
-        displayFade = stepDisplayFade(displayFade, new Map(displayCells.map((d) => [d.y * cols + d.x, d])), kFade)
+        // S7: enter/exit easing preset over a fixed duration (the default reproduces the T161 feel).
+        displayFade = stepPresetFade(displayFade, new Map(displayCells.map((d) => [d.y * cols + d.x, d])), Math.min(real, 0.1) * 1000, animPreset)
         const packCells: EffectiveCell[] = []
+        // S3/spec 144: a Cells row in loop rolls in the extended domain. The packed cell moves to
+        // the wrapped index and only the fraction stays a sample shift, so the ink re-enters from
+        // the other side instead of being clipped at the border. Identity stays with the origin,
+        // and the rolled display index maps back to it for the pointer.
+        const rolledOrigin = new Map<number, number>()
         for (const { cell, fade } of displayFade.values()) {
-          packCells.push(fade >= 0.999 ? cell : { ...cell, opacity: cell.opacity * fade })
+          const faded = fade >= 0.999 ? cell : { ...cell, opacity: cell.opacity * fade }
+          const { cell: placed, rolledX, rolledY } = placeRolledCell(faded, cols, rows)
+          if (rolledX || rolledY) rolledOrigin.set(placed.y * cols + placed.x, cell.fromY * cols + cell.fromX)
+          packCells.push(placed)
         }
         packCellFrames(packCells, N, packedCells, elementState)
         // display -> source map for the pointer (one frame stale, like elementState and the arrays)
         if (sourceMap.length !== cols * rows) sourceMap = new Int32Array(cols * rows)
         sourceMap.fill(-1)
         for (const d of displayCells) sourceMap[d.y * cols + d.x] = d.fromY * cols + d.fromX
-        elementState = elementSmooth
-        elementAnchorState = elementAnchor
+        // S3: a rolled cell is packed away from its origin, so the pointer must find the origin at
+        // the rolled index too (the last writer wins on overlap).
+        for (const [at, origin] of rolledOrigin) sourceMap[at] = origin
+        // the pointer reads the shader pan (the data already carries the whole steps)
+        elementState = { ...elementSmooth, offsetX: panX, offsetY: panY }
         // T160: the grid texture is the DISPLAY state, the same cells the packed field draws:
         // fill/hover/flash/active of each source written at its display position. Scale/rotation
         // resample the ink, so the cell lattice, the hover preview and the active frame all read
@@ -1109,20 +1278,17 @@ export default function Quoin(raw: Props) {
             displayTexel[o + 2] = Math.round(flash[s] * 255)
           }
         }
-        // T190: the selection/active marker lives in the A channel, written for EVERY marked cell
+        // T190: the selection marker lives in the A channel, written for EVERY selected cell
         // (an empty cell has no packed texel, so the old per-display-cell loop could never mark it)
-        // at the same displayIndexOf the shader reads. Selection and active share one frame: both
-        // mean "this cell is in play".
+        // at the same displayIndexOf the shader reads.
+        // T193: only the user's selection marks a cell. An audio binding no longer paints a
+        // persistent frame: its cells show when the row is queried (hover) or picked.
         const markAt = (sourceX: number, sourceY: number) => {
           const at = displayIndexOf(sourceX, sourceY)
           if (!at) return
           displayTexel[idx(at.x, at.y) * 4 + 3] = 255
         }
         for (const sel of selectedRef.current) markAt(sel.x, sel.y)
-        for (const key of activeKeys) {
-          const [ax, ay] = key.split(':').map(Number)
-          markAt(ax, ay)
-        }
         let texChanged = false
         for (let i = 0; i < data.length; i++) if (data[i] !== displayTexel[i]) { data[i] = displayTexel[i]; texChanged = true }
         if (texChanged) tex.needsUpdate = true
@@ -1142,12 +1308,16 @@ export default function Quoin(raw: Props) {
               roamPhase: U.roamPhase.value, shapePhase: U.shapePhase.value,
             },
             cells: displayCells,
-            hover: inGrid ? { x: hx, y: hy } : null,
+            hover: inGrid ? { x: vx, y: vy } : null,
+            hoverBlock: inGrid ? hoverBox : undefined,
+            focus: (live.current.focusCells ?? []).map((c) => ({ x: c.x, y: c.y })),
             marks: [...marks],
+            registry: registryCells,
             animation: {
               scale: elementSmooth.scale, rotation: elementSmooth.rotation,
               offsetX: elementSmooth.offsetX, offsetY: elementSmooth.offsetY,
               fading: [...displayFade.values()].filter((v) => v.fade < 0.999).length,
+              preset: animPreset.id,
             },
             settings: {
               outsideFill: U.outsideFill.value,
@@ -1170,7 +1340,7 @@ export default function Quoin(raw: Props) {
         U.circleFillColor.value.lerp(goal.set(p.circleFillColor), k); U.hoverColor.value.lerp(goal.set(p.hoverColor), k)
         U.effectColor.value.lerp(goal.set(p.effectColor), k)
         ease(U.lineOpacity, p.lineOpacity, k); ease(U.gridOn, p.gridlines ? 1 : 0, k); ease(U.borderOn, p.border ? 1 : 0, k)
-        ease(U.gridWidth, p.gridWidth + lineDelta, k); U.gridWidth.value = Math.max(0, Math.min(4, U.gridWidth.value)); ease(U.borderWidth, p.borderWidth, k); ease(U.gridOverInk, p.gridOverInk ? 1 : 0, k)
+        ease(U.gridWidth, absolute['grid.lineWidth'] ?? (p.gridWidth + lineDelta), k); U.gridWidth.value = Math.max(0, Math.min(4, U.gridWidth.value)); ease(U.borderWidth, p.borderWidth, k); ease(U.gridOverInk, p.gridOverInk ? 1 : 0, k)
         ease(U.circles, p.circles ? 1 : 0, k); ease(U.circleStroke, p.circleStroke, k); ease(U.circleScale, p.circleScale, k)
         ease(U.circleFill, p.circleFill, k); ease(U.circleInFilled, p.circleInFilled ? 1 : 0, k)
         ease(U.grain, p.grain, k); ease(U.grainScale, p.grainScale, k); ease(U.grainFine, p.grainFine, k); ease(U.inkGrain, p.inkGrain, k)

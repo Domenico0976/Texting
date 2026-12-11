@@ -60,7 +60,7 @@ export function previewConfigFrom(values: InspectorValues, columns: number, rows
     padding: values.padding,
     offsetX: Math.max(-1, Math.min(1, values.offsetX / span)),
     offsetY: Math.max(-1, Math.min(1, values.offsetY / span)),
-    cellSize: 1 - values.scale,
+    cellSize: values.scale,
     cellRotation: values.rotation,
     cellOpacity: values.opacity / 100,
     cornerRadius: values.cornerRadius,

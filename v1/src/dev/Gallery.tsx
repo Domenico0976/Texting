@@ -2,13 +2,16 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Button, IconButton } from '../ui/Button'
 import { Input, SearchField } from '../ui/Input'
 import { Select } from '../ui/Select'
-import { Checkbox, Segmented, Slider, Switch, Tabs } from '../ui/Controls'
+import { Checkbox, DegreeInput, NumberInput, RangeSlider, Segmented, Slider, Switch, Tabs } from '../ui/Controls'
 import { Badge, Divider, Dot, Kbd, ModulationDiamond, Skeleton, Spinner, Text } from '../ui/atoms'
 import { Icon, type IconName } from '../ui/Icon'
 import { InspectorRow, ProjectRow, SettingRow, ShortcutRow } from '../ui/Rows'
 import { NavRail } from '../ui/NavRail'
 import { SettingsPanel, ShortcutsPanel, ProjectsPanel } from '../ui/Panels'
 import { Toolbar, type ToolId } from '../ui/Toolbar'
+import { CellInfoBar } from '../ui/CellInfoBar'
+import { RadiusControl } from '../ui/RadiusControl'
+import { AudioTargetCard } from '../ui/AudioTargetCard'
 import { Tooltip } from '../ui/Tooltip'
 import { Inspector } from '../ui/Inspector'
 import { PanelsGallery } from './GalleryPanels'
@@ -90,6 +93,16 @@ export function Gallery() {
   const [checkB, setCheckB] = useState(false)
   const [seg, setSeg] = useState('Shape')
   const [slider, setSlider] = useState(32)
+  const [uni, setUni] = useState(0.35)
+  const [bi, setBi] = useState(-0.2)
+  const [span, setSpan] = useState<[number, number]>([0.2, 0.8])
+  const [num, setNum] = useState(15)
+  const [deg, setDeg] = useState(0)
+  const [weight, setWeight] = useState(0.6)
+  const [corners, setCorners] = useState<[number, number, number, number]>([2, 4, 6, 8])
+  const [anchored, setAnchored] = useState(true)
+  const [activeCorner, setActiveCorner] = useState<0 | 1 | 2 | 3>(0)
+  const [meterLevel, setMeterLevel] = useState(0.45)
   const [tab, setTab] = useState('Look')
   const [select, setSelect] = useState('Default system')
   const [tabFocus, setTabFocus] = useState(0)
@@ -313,6 +326,42 @@ export function Gallery() {
               </Text>
             </div>
           </Section>
+
+          <Section title="Components — parameter controls" note="range logic · slider · span · number · degree · radius">
+            <div className="flex flex-col gap-4">
+              <Slider value={uni} min={0} max={1} step={0.01} onChange={setUni} label="0 to n" width="fill" />
+              <Slider value={bi} min={-1} max={1} step={0.01} onChange={setBi} label="-n to n" width="fill" />
+              <RangeSlider lo={span[0]} hi={span[1]} min={0} max={1} step={0.01} onChange={setSpan} label="Range" />
+              <NumberInput value={num} min={1} max={30} step={1} onChange={setNum} label="Tilt limit" width="fill" />
+              <DegreeInput value={deg} min={-180} max={180} step={1} onChange={setDeg} label="Rotate" />
+              <DegreeInput value={weight} min={0} max={1} step={0.01} unit="" onChange={setWeight} label="Opacity" />
+              <RadiusControl
+                value={corners}
+                max={8}
+                onChange={(values) => setCorners([...values] as [number, number, number, number])}
+                anchored={anchored}
+                onAnchoredChange={setAnchored}
+                active={activeCorner}
+                onActiveChange={setActiveCorner}
+              />
+              <Text variant="caption" tone="muted">
+                0..n {uni.toFixed(2)} · -n..n {bi.toFixed(2)} · span {span[0].toFixed(2)}-{span[1].toFixed(2)} · number {num} · deg {deg}° · weight {weight.toFixed(2)} · corners {corners.join('/')} {anchored ? 'linked' : 'independent'}
+              </Text>
+            </div>
+          </Section>
+
+          <Section title="Components — audio target card" note="ReactTo target · cell chips · live level meter">
+            <div className="flex flex-col gap-4">
+              <Slider value={meterLevel} min={0} max={1} step={0.01} onChange={setMeterLevel} label="Demo level" width="fill" />
+              <AudioTargetCard
+                target="cell.rotation"
+                cells={[{ x: 2, y: 2 }, { x: 1, y: 1 }, { x: 3, y: 0 }]}
+                level={meterLevel}
+                depth={0.42}
+              />
+              <AudioTargetCard target="element.scale" cells={[]} level={0.9} depth={-0.3} />
+            </div>
+          </Section>
         </div>
 
         <div className="grid gap-4 lg:grid-cols-2">
@@ -383,9 +432,16 @@ export function Gallery() {
             </div>
             <div className="flex flex-col items-center gap-2">
               <Text variant="caption" tone="muted">
-                Cell mode
+                Cell bar (picking / cells mode)
               </Text>
-              <Toolbar tool={tool} cellMode onSelect={setTool} />
+              <CellInfoBar
+                title="Cell edits"
+                cells={[{ x: 2, y: 3 }, { x: 3, y: 3 }, { x: 2, y: 4 }]}
+                cellNames={{ '2:3': 'Lead' }}
+                confirmLabel="Confirm edits"
+                onConfirm={() => {}}
+                onCancel={() => {}}
+              />
             </div>
             <div className="flex flex-col items-start gap-2">
               <Text variant="caption" tone="muted">
